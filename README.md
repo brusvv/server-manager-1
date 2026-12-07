@@ -5,13 +5,13 @@
 > Модульная система установки и управления VPN-инфраструктурой на базе Remnawave + Hysteria2 + MTProxy.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/sync/upstream-variant-f-j/server-manager.sh | bash
+curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/beta-1/server-manager.sh | bash
 ```
 
 [![Docs](https://img.shields.io/badge/docs-интерактивные-3b82f6?style=flat-square)](https://stump3.github.io/server-manager/README.html)
-[![Changelog](https://img.shields.io/badge/changelog-v3.3.1-22c55e?style=flat-square)](docs/CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v3.4.1-22c55e?style=flat-square)](docs/CHANGELOG.md)
 [![Engineer](https://img.shields.io/badge/инженерам-ENGINEER.md-f59e0b?style=flat-square)](docs/ENGINEER.md)
-[![Branch](https://img.shields.io/badge/branch-sync%2Fupstream--variant--f--j-64748b?style=flat-square)](https://github.com/brusvv/server-manager-1/tree/sync/upstream-variant-f-j)
+[![Branch](https://img.shields.io/badge/branch-sync%2Fupstream--variant--f--j-64748b?style=flat-square)](https://github.com/brusvv/server-manager-1/tree/beta-1)
 
 </div>
 
@@ -24,6 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/sync/upstre
 | 📖 [docs/README.html](docs/README.html) | Интерактивная документация — тёмная тема, навигация, схемы |
 | 📋 [docs/CHANGELOG.md](docs/CHANGELOG.md) | История изменений по версиям |
 | 🔧 [docs/ENGINEER.md](docs/ENGINEER.md) | Для разработчиков — архитектура, API, диагностика |
+| 👥 [docs/REMNAWAVE_USERS.md](docs/REMNAWAVE_USERS.md) | Перенос пользователей, аудит связанных данных и Users-only Backup / Restore |
 
 ---
 
@@ -51,6 +52,8 @@ server-manager/
 │   │   ├── install.sh          # Установка Remnawave Panel
 │   │   └── mgmt_script.sh      # Скрипт управления rp и резервное копирование
 │   ├── migrate.sh              # Перенос Panel, MTProxy и Hysteria2
+│   ├── remnawave-users.sh      # API-миграция пользователей и аудит связанных данных
+│   ├── users_backup.sh         # Users-only Backup / Restore
 │   ├── telemt/                 # Модули управления MTProxy
 │   └── hy2/
 │   │   ├── install.sh          # Установка Hysteria2
@@ -70,13 +73,13 @@ server-manager/
 ## Быстрый старт
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/sync/upstream-variant-f-j/server-manager.sh | bash
+curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/beta-1/server-manager.sh | bash
 ```
 
 Или локально:
 
 ```bash
-git clone --branch sync/upstream-variant-f-j https://github.com/brusvv/server-manager-1.git
+git clone --branch beta-1 https://github.com/brusvv/server-manager-1.git
 cd server-manager-1 && bash server-manager.sh
 ```
 
@@ -354,7 +357,7 @@ ufw allow in from 172.16.0.0/12 to any port 8766
 ### Вручную — один модуль
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/brusvv/server-manager-1/sync/upstream-variant-f-j/lib/panel/install.sh" \
+curl -fsSL "https://raw.githubusercontent.com/brusvv/server-manager-1/beta-1/lib/panel/install.sh" \
     -o /root/lib/panel/install.sh
 ```
 
