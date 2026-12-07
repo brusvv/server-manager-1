@@ -62,7 +62,9 @@ server-manager/
 │   └── sripts/
 │       └── tests/
 │           ├── test_mgmt_script_backup.sh
-│           └── test_migrate_backup_restore.sh
+│           ├── test_migrate_backup_restore.sh
+│           ├── test_users_backup_restore.py
+│           └── test_remnawave_users_wiring.sh
 ├── integrations/               # Интеграционные компоненты
 ├── sub-injector/               # Rust-прокси для инжекции hy2:// в подписку
 └── docs/                       # Документация проекта
