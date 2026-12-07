@@ -5,7 +5,7 @@
 # ╚══════════════════════════════════════════════════════════════════╝
 #
 # Использование:
-#   curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/sync/upstream-variant-f-j/server-manager.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/brusvv/server-manager-1/beta-1/server-manager.sh | bash
 #
 #   При первом запуске автоматически клонирует репозиторий в /root/server-manager/
 #   и перезапускается оттуда. Повторный запуск: server-manager
@@ -35,7 +35,7 @@ export SCRIPT_DIR
 # Иначе curl | bash скачает сам загрузчик из форка, а модули — из upstream.
 REPO_OWNER="brusvv"
 REPO_NAME="server-manager-1"
-REPO_BRANCH="sync/upstream-variant-f-j"
+REPO_BRANCH="beta-1"
 REPO_RAW="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}"
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 INSTALL_DIR="/root/server-manager"
@@ -109,6 +109,7 @@ declare -A _MODULE_SHA256=(
     ["telemt"]=""
     ["hysteria"]=""
     ["migrate"]=""
+    ["remnawave-users"]=""
     ["cli/router"]=""
 )
 
@@ -164,6 +165,7 @@ _load_module telemt
 _load_module hysteria
 _load_module migrate
 _load_module users_backup
+_load_module remnawave-users
 _load_module cli/router
 
 check_root
