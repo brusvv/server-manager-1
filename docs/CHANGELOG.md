@@ -9,6 +9,7 @@
 - API Migration и Related Data Audit объединены с Users-only Backup / Restore в одном подменю.
 - Добавлено руководство `docs/REMNAWAVE_USERS.md` с требованиями scopes, составом переносимых данных и ограничениями.
 - Bootstrap и README переключены на интеграционную ветку `beta-1`.
+- Добавлен GitHub Actions workflow `beta-validation.yml`: проверка Bash-синтаксиса, wiring smoke-test и offline unit-тесты `.rwusers` архива.
 
 ---
 
