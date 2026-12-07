@@ -1,0 +1,33 @@
+name: beta-1 validation
+
+on:
+  push:
+    branches:
+      - beta-1
+  pull_request:
+    branches:
+      - beta-1
+
+permissions:
+  contents: read
+
+jobs:
+  shell-and-user-transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Bash syntax
+        run: |
+          bash -n server-manager.sh
+          bash -n lib/migrate.sh
+          bash -n lib/users_backup.sh
+          bash -n lib/remnawave-users.sh
+          bash -n lib/sripts/tests/test_remnawave_users_wiring.sh
+
+      - name: Run Remnawave user-transfer smoke test
+        run: bash lib/sripts/tests/test_remnawave_users_wiring.sh
+
+      - name: Run Users-only archive unit tests
+        run: python3 lib/sripts/tests/test_users_backup_restore.py
