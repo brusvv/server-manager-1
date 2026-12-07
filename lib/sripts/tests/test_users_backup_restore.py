@@ -85,9 +85,9 @@ class UsersBackupTests(unittest.TestCase):
 
     def test_preflight_checks_unique_fields(self):
         sql = MODULE._payload_sql(sample_payload())
-        self.assertIn("e.username", sql)
-        self.assertIn("e.short_uuid", sql)
-        self.assertIn("e.vless_uuid", sql)
+        self.assertIn("s.u->>'username'", sql)
+        self.assertIn("s.u->>'short_uuid'", sql)
+        self.assertIn("s.u->>'vless_uuid'", sql)
         self.assertIn("jsonb_array_elements", sql)
 
 
