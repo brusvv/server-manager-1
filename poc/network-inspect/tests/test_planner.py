@@ -646,19 +646,11 @@ class TestReconciliation(unittest.TestCase):
         actions = {s["action"] for s in result["plan_ir"]["groups"][0]["services"]}
         self.assertEqual(actions, {"reuse"})
 
-    def test_28_change_incompatible_resource(self):
-        """CHANGE is only decidable where Planner has something
-        concrete to check the existing resource against — for a
-        standalone DIRECT_* service (mechanism=None), Desired State
-        never declares an implementation binary (by design — see
-        module docstring's provider-independence), so Planner cannot
-        distinguish 'the right thing is already there' from 'the
-        wrong thing is there' beyond 'a resolved owner exists at
-        all' (see test_26). CHANGE only becomes decidable once a
-        SHARED_* candidate's required mechanism gives Planner
-        something concrete to compare against, as here: nginx is
-        needed, but the existing resolved owner is a different,
-        unrelated process."""
+    def test_28_unmanaged_listener_replacement_is_blocked(self):
+        """A concrete mechanism mismatch is not sufficient evidence
+        that an existing ingress is safe to replace. Until ownership
+        and composition are modeled explicitly, the Planner must
+        reject this candidate rather than emit action=change."""
         doc = _doc(
             _svc("xray", sharing="required", tls={"mode": "passthrough", "sni_values": ["xray.example.com"]},
                  backend_hint={"loopback_port": 8443}),
@@ -668,10 +660,12 @@ class TestReconciliation(unittest.TestCase):
         _assert_valid_ds(doc)
         inv = _inventory(listeners=[_listener("tcp", 443, owner={"kind": "process", "comm": "some-other-daemon"})])
         result = planner.plan(inv, _registry(nginx=_NGINX_TCP_FULL), doc)
-        self.assertEqual(result["outcome"], "planned")
-        actions = {s["action"] for s in result["plan_ir"]["groups"][0]["services"]}
-        self.assertEqual(actions, {"change"})
-        self.assertTrue(all(s["change_scope"] == "topology" for s in result["plan_ir"]["groups"][0]["services"]))
+        self.assertEqual(result["outcome"], "unsatisfiable")
+        self.assertTrue(any(
+            row["rejection_class"] == "safety_policy_exclude"
+            and "cannot prove" in row["reason"]
+            for row in result["rejected_alternatives"]
+        ))
 
     def test_29_create_missing_resource(self):
         doc = _doc(_svc("xray", port_value=443, tls={"mode": "passthrough"}))
