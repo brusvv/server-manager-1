@@ -148,8 +148,8 @@ def inspect_stream_conflicts(active_nginx_dump: str,
         if name in active_maps:
             old_source, old_line = active_maps[name]
             conflicts.append(
-                f"map variable collision: \${name} already declared at "
-                f"{old_source or 'unknown source'}:{old_line}; candidate line {line}")
+                "map variable collision: $" + name + " already declared at "
+                + f"{old_source or 'unknown source'}:{old_line}; candidate line {line}")
     active_upstreams = {name: (source, line) for name, source, line in active.upstreams}
     for name, _source, line in candidate.upstreams:
         if name in active_upstreams:
