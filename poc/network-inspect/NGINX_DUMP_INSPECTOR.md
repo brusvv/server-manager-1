@@ -8,12 +8,13 @@
 
 - the number of top-level `stream { }` blocks;
 - all parsed `include` directives with their lexical context, source-file marker, and line;
+- all `# configuration file …:` source markers, including occurrences of the expected include target;
 - exact matches for the caller-supplied absolute include path;
 - diagnostics for missing, duplicated, misplaced, malformed, or ambiguous configuration.
 
 The lexer handles comments, quoted strings, escaped characters, braces, semicolons, and the `# configuration file …:` markers emitted by `nginx -T`. It does not count text inside comments or quoted strings as syntax.
 
-The current strict acceptance rule is exactly one top-level `stream { }` block and exactly one literal include of the expected path directly in that `stream` context. A matching include in `http`, a nested `server` context, or any other context is rejected. An include without a source-file marker is rejected.
+The current strict acceptance rule is exactly one top-level `stream { }` block, exactly one literal include of the expected path directly in that `stream` context, and exactly one `nginx -T` source-file marker for the expected included file. A matching include in `http`, a nested `server` context, or any other context is rejected. An include without a declaring source-file marker, or a target that does not appear in the dump's source-file markers exactly once, is rejected.
 
 ## Explicit non-goals and limits
 
