@@ -9,6 +9,9 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 pass() { echo "PASS: $1"; }
 
 bash -n server-manager.sh || fail "server-manager.sh syntax"
+grep -Fq 'Git не найден' server-manager.sh || fail "bootstrap Git fallback missing"
+grep -Fq 'apt-get install -y -q git' server-manager.sh || fail "bootstrap Git installation missing"
+pass "Bootstrap installs Git on minimal Debian/Ubuntu when absent"
 bash -n lib/panel/management.sh || fail "management.sh syntax"
 bash -n lib/panel/install.sh || fail "install.sh syntax"
 pass "Bash syntax"
@@ -28,6 +31,7 @@ pass "Updater is pinned to bootstrap repo/ref and refuses destructive/non-FF upd
 
 # Firewall and Docker prerequisites must be verified before enabling UFW.
 grep -Eq 'cron ufw' lib/panel/install.sh || fail "ufw missing from prerequisites"
+grep -Fq 'dpkg -s "$p"' lib/panel/install.sh || fail "exact installed-package detection missing"
 grep -Fq 'docker compose version' lib/panel/install.sh || fail "Compose V2 verification missing"
 grep -Fq 'sshd -T' lib/panel/install.sh || fail "effective SSH port detection missing"
 grep -Fq '${SSH_CONNECTION##* }' lib/panel/install.sh || fail "SSH_CONNECTION fallback missing"
