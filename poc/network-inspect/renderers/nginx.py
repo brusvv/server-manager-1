@@ -335,7 +335,7 @@ def _aggregate_stream_artifacts(group_artifacts: list, diags: list) -> Artifact:
         body = lines[1:-1]
         for line in body:
             map_match = re.match(
-                r"^\\s*map\\s+\\$ssl_preread_server_name\\s+\\$(\\w+)\\s*\\{",
+                r"^\s*map\s+\$ssl_preread_server_name\s+\$(\w+)\s*\{",
                 line,
             )
             if map_match:
@@ -347,7 +347,7 @@ def _aggregate_stream_artifacts(group_artifacts: list, diags: list) -> Artifact:
                 else:
                     seen_maps[name] = group_id
 
-            upstream_match = re.match(r"^\\s*upstream\\s+(\\w+)\\s+\\{", line)
+            upstream_match = re.match(r"^\s*upstream\s+(\w+)\s+\{", line)
             if upstream_match:
                 name = upstream_match.group(1)
                 prior = seen_upstreams.get(name)
@@ -361,7 +361,7 @@ def _aggregate_stream_artifacts(group_artifacts: list, diags: list) -> Artifact:
             bodies.append("")
         bodies.extend(body)
 
-    content = "\\n".join(["stream {"] + bodies + ["}"]) + "\\n"
+    content = "\n".join(["stream {"] + bodies + ["}"]) + "\n"
     return Artifact(
         artifact_id="nginx:stream",
         target_kind=TARGET_KIND,
