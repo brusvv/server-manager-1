@@ -38,6 +38,7 @@ class NginxDumpInspection:
     stream_block_count: int
     matching_includes: tuple[IncludeDirective, ...]
     includes: tuple[IncludeDirective, ...]
+    configuration_files: tuple[str, ...]
     diagnostics: tuple[str, ...]
 
 
@@ -124,14 +125,14 @@ def inspect_nginx_dump(dump: str, expected_include_path: str) -> NginxDumpInspec
     """
     diagnostics: list[str] = []
     if not isinstance(dump, str) or not dump.strip():
-        return NginxDumpInspection(False, 0, (), (), ("empty nginx dump",))
+        return NginxDumpInspection(False, 0, (), (), (), ("empty nginx dump",))
     if not isinstance(expected_include_path, str) or not expected_include_path.startswith("/"):
         return NginxDumpInspection(
-            False, 0, (), (), ("expected include path must be a non-empty absolute path",)
+            False, 0, (), (), (), ("expected include path must be a non-empty absolute path",)
         )
     if any(ch in expected_include_path for ch in "*?$"):
         return NginxDumpInspection(
-            False, 0, (), (), ("expected include path must be literal; glob/variable paths are unsupported",)
+            False, 0, (), (), (), ("expected include path must be literal; glob/variable paths are unsupported",)
         )
 
     tokens, lex_errors = _lex(dump)
@@ -140,11 +141,13 @@ def inspect_nginx_dump(dump: str, expected_include_path: str) -> NginxDumpInspec
     pending: list[_Token] = []
     stream_blocks = 0
     includes: list[IncludeDirective] = []
+    configuration_files: list[str] = []
 
     for token in tokens:
         if token.kind == "file_marker":
-            # A file marker is metadata, not an nginx directive. It must not
-            # split a directive or block in a valid nginx -T serialization.
+            # A file marker is metadata, not an nginx directive. Keep every
+            # occurrence: repeated source markers can reveal repeated includes.
+            configuration_files.append(token.value)
             if pending:
                 diagnostics.append(f"line {token.line}: file marker encountered inside an unfinished directive")
             continue
@@ -208,11 +211,18 @@ def inspect_nginx_dump(dump: str, expected_include_path: str) -> NginxDumpInspec
         )
     if matching and any(item.source_file is None for item in matching):
         diagnostics.append("matching include has no nginx -T configuration file source marker")
+    target_markers = configuration_files.count(expected_include_path)
+    if target_markers != 1:
+        diagnostics.append(
+            f"expected exactly one nginx -T source marker for {expected_include_path!r}, "
+            f"found {target_markers}"
+        )
 
     return NginxDumpInspection(
         valid=not diagnostics,
         stream_block_count=stream_blocks,
         matching_includes=matching,
         includes=tuple(includes),
+        configuration_files=tuple(configuration_files),
         diagnostics=tuple(diagnostics),
     )
