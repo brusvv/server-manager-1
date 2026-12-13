@@ -173,6 +173,8 @@ PROVIDER = "nginx"
 SUPPORTED_TOPOLOGY = "SHARED_TCP_SNI"
 TARGET_KIND = "nginx_stream"
 TARGET_NAME = "stream"
+STREAM_INCLUDE_TARGET_KIND = "nginx_stream_include"
+STREAM_INCLUDE_TARGET_NAME = "stream-include"
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -322,6 +324,43 @@ def render(plan: Any) -> RenderResult:
 
     valid = not any(d.severity == "error" for d in diags)
     return RenderResult(valid, PROVIDER, artifacts, diags)
+
+
+def render_stream_include(plan: Any) -> RenderResult:
+    """Render the same validated nginx Plan IR as a stream-context include.
+
+    This is a separate artifact contract from render(): the returned
+    content contains directives for inclusion INSIDE an existing
+    stream{} context and deliberately has no top-level stream wrapper.
+    It is a pure rendering prototype only. The current NginxExecutor
+    does not support this target kind, and no deployment target or
+    runtime include verification is provided by this function.
+    """
+    result = render(plan)
+    if not result.valid or not result.artifacts:
+        return result
+
+    if len(result.artifacts) != 1:
+        _err(result.diagnostics, "unexpected_stream_artifact_count", None, "$.artifacts",
+             f"expected one aggregated stream artifact, got {len(result.artifacts)}")
+        return RenderResult(False, PROVIDER, [], result.diagnostics)
+
+    source = result.artifacts[0]
+    prefix = "stream {\n"
+    suffix = "}\n"
+    if not source.content.startswith(prefix) or not source.content.endswith(suffix):
+        _err(result.diagnostics, "malformed_stream_wrapper", source.artifact_id, "$.content",
+             "base renderer did not return the expected complete stream{} wrapper")
+        return RenderResult(False, PROVIDER, [], result.diagnostics)
+
+    body = source.content[len(prefix):-len(suffix)]
+    artifact = Artifact(
+        artifact_id="nginx:stream-include",
+        target_kind=STREAM_INCLUDE_TARGET_KIND,
+        target_name=STREAM_INCLUDE_TARGET_NAME,
+        content=body,
+    )
+    return RenderResult(True, PROVIDER, [artifact], result.diagnostics)
 
 
 # ─────────────────────────────────────────────────────────────────────
