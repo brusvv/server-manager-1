@@ -3,7 +3,7 @@
 poc/network-inspect/plan_ir.py
 =================================
 
-EXPERIMENTAL / RESEARCH POC — the Plan IR schema (`plan-ir-1`) frozen
+EXPERIMENTAL / RESEARCH POC — the Plan IR schema (`plan-ir-2`)
 by the "Planner + Plan IR Design Gate". This module is pure data
 assembly: it builds the IR's shape from values `planner.py` has
 already decided. It makes NO decisions of its own — no topology
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-SCHEMA_VERSION = "plan-ir-1"
+SCHEMA_VERSION = "plan-ir-2"
 
 # Ingress-sharing axis — the only valid top-level `topology` values.
 TOPOLOGIES = (
@@ -108,6 +108,7 @@ def build_service_entry(
     required_capabilities: list,
     proxy_protocol: str,
     backend: Optional[dict],
+    exposure: str = "public",
 ) -> dict:
     if placement not in PLACEMENTS:
         raise ValueError(f"invalid placement: {placement!r}")
@@ -115,12 +116,15 @@ def build_service_entry(
         raise ValueError(f"invalid action: {action!r}")
     if change_scope not in CHANGE_SCOPES:
         raise ValueError(f"invalid change_scope: {change_scope!r}")
+    if exposure not in ("public", "private", "localhost"):
+        raise ValueError(f"invalid exposure: {exposure!r}")
     return {
         "service_id": service_id,
         "placement": placement,
         "action": action,
         "change_scope": change_scope,
         "listener": listener,
+        "exposure": exposure,
         "routing": routing,
         "required_capabilities": sorted(required_capabilities),
         "proxy_protocol": proxy_protocol,
