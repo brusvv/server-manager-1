@@ -47,7 +47,7 @@ class TestResolveBindMountMapping(unittest.TestCase):
 
     def test_ambiguous_overlapping_bind_mappings_are_rejected(self):
         mounts = [
-            _bind("/srv", "/etc"),
+            _bind("/srv", "/etc/nginx"),
             _bind("/srv/server-manager", "/etc/nginx/server-manager"),
         ]
         result = resolve_bind_mount_mapping(HOST, RUNTIME, mounts)
