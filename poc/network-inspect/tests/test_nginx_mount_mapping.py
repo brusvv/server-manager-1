@@ -54,6 +54,33 @@ class TestResolveBindMountMapping(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertTrue(any("ambiguous" in x for x in result.diagnostics))
 
+    def test_nested_volume_mount_shadowing_include_path_is_rejected(self):
+        mounts = [
+            _bind("/srv", "/etc/nginx"),
+            {"Type": "volume", "Name": "override", "Destination": "/etc/nginx/server-manager", "RW": True},
+        ]
+        result = resolve_bind_mount_mapping(HOST, RUNTIME, mounts)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.mapping)
+        self.assertTrue(any("overlays" in item for item in result.diagnostics))
+
+    def test_mount_at_exact_include_path_is_rejected(self):
+        mounts = [
+            _bind(),
+            {"Type": "volume", "Name": "override", "Destination": RUNTIME, "RW": True},
+        ]
+        result = resolve_bind_mount_mapping(HOST, RUNTIME, mounts)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("overlays" in item for item in result.diagnostics))
+
+    def test_ancestor_mount_above_selected_mount_does_not_shadow_target(self):
+        mounts = [
+            _bind(),
+            {"Type": "volume", "Name": "parent", "Destination": "/etc/nginx", "RW": True},
+        ]
+        result = resolve_bind_mount_mapping(HOST, RUNTIME, mounts)
+        self.assertTrue(result.valid, result.diagnostics)
+
     def test_relative_paths_are_rejected(self):
         result = resolve_bind_mount_mapping("srv/stream.conf", RUNTIME, [_bind()])
         self.assertFalse(result.valid)
