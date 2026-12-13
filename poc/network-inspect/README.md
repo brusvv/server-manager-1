@@ -2,7 +2,7 @@
 
 **Status: experimental research PoC. Not part of the product.**
 
-Current planning-safety contract: [`SAFETY_POLICY.md`](./SAFETY_POLICY.md). The POC remains experimental and is not connected to installer flows. Desired State bind-address semantics: [`EXPOSURE.md`](./EXPOSURE.md). NGINX composition/ownership audit: [`NGINX_COMPOSITION.md`](./NGINX_COMPOSITION.md). Renderer-only stream include prototype: [`STREAM_INCLUDE_PROTOTYPE.md`](./STREAM_INCLUDE_PROTOTYPE.md). Read-only `nginx -T` dump inspector: [`NGINX_DUMP_INSPECTOR.md`](./NGINX_DUMP_INSPECTOR.md).
+Current planning-safety contract: [`SAFETY_POLICY.md`](./SAFETY_POLICY.md). The POC remains experimental and is not connected to installer flows. Desired State bind-address semantics: [`EXPOSURE.md`](./EXPOSURE.md). NGINX composition/ownership audit: [`NGINX_COMPOSITION.md`](./NGINX_COMPOSITION.md). Renderer-only stream include prototype: [`STREAM_INCLUDE_PROTOTYPE.md`](./STREAM_INCLUDE_PROTOTYPE.md). Read-only `nginx -T` dump inspector: [`NGINX_DUMP_INSPECTOR.md`](./NGINX_DUMP_INSPECTOR.md). Explicit host/runtime bind-mount mapping contract: [`NGINX_MOUNT_MAPPING.md`](./NGINX_MOUNT_MAPPING.md).
 
 - Not sourced by `server-manager.sh`.
 - Not registered in `lib/cli/router.sh`.
