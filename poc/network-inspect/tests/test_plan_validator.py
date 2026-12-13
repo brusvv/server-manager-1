@@ -682,6 +682,11 @@ class TestExposureValidation(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
 
+    def test_cgnat_address_cannot_be_marked_public(self):
+        result = plan_validator.validate_plan(self._plan("100.64.0.10", "public"))
+        self.assertFalse(result.valid)
+        self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
+
 
 # ─────────────────────────────────────────────────────────────────────
 # Backend endpoint semantics (research/network/shared_udp_topology_planner.md
