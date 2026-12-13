@@ -269,6 +269,30 @@ class TestStructuredErrors(unittest.TestCase):
         self.assertIn("unsupported_schema_version", [d.code for d in rr.diagnostics])
 
 
+class TestSniHostnameSafety(unittest.TestCase):
+    def test_renderer_rejects_config_injection_in_sni(self):
+        plan = plan_ir.assemble([plan_ir.build_group("SHARED_TCP_SNI", "nginx", [
+            _svc_entry("a", sni=["bad.example; include /etc/passwd"]),
+            _svc_entry("b", sni=["b.example.com"]),
+        ])])
+        result = nginx_renderer.render(plan)
+        self.assertFalse(result.valid)
+        self.assertEqual(result.artifacts, [])
+        self.assertIn("invalid_sni_hostname", [d.code for d in result.diagnostics])
+
+    def test_renderer_rejects_ip_literal_and_wildcard_sni(self):
+        for value in ("127.0.0.1", "*.example.com"):
+            with self.subTest(value=value):
+                plan = plan_ir.assemble([plan_ir.build_group("SHARED_TCP_SNI", "nginx", [
+                    _svc_entry("a", sni=[value]),
+                    _svc_entry("b", sni=["b.example.com"]),
+                ])])
+                result = nginx_renderer.render(plan)
+                self.assertFalse(result.valid)
+                self.assertEqual(result.artifacts, [])
+                self.assertIn("invalid_sni_hostname", [d.code for d in result.diagnostics])
+
+
 class TestDeterminism(unittest.TestCase):
     def test_render_is_byte_identical_across_repeated_calls(self):
         doc = _doc(
