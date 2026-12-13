@@ -5,7 +5,7 @@
 ## Symbols checked
 
 - **`listen` endpoints:** extracts stream `server` listen directives and compares transport, port, and address overlap. A bare port, `*`, `0.0.0.0`, and `::` are treated as wildcard bindings. Exact IP matches on the same port/transport collide. UDP and TCP are distinct. Unix sockets are outside this TCP/UDP listener comparison.
-- **Map variables:** compares the variable declared as the second argument of `map`. It checks both HTTP and stream map declarations because variable names are treated as a shared namespace for this preflight.
+- **Map variables:** compares the variable declared as the second argument of `map` in stream context only. HTTP and stream map modules use separate context-specific variable registration APIs, so an HTTP map with the same spelling is not treated as a stream collision.
 - **Upstream names:** compares upstream identifiers declared directly in stream context.
 - **Duplicate declarations:** duplicate map variables or upstream names inside the candidate are rejected; duplicate active declarations are reported as diagnostics.
 
@@ -25,3 +25,7 @@ Malformed listen endpoints, unbalanced blocks, malformed map/upstream declaratio
 - It performs no writes, backups, reloads, rollback, installer/Compose integration, or apply authorization.
 
 A passing result means only that this narrow parser found no collisions in the supplied text. It is not a deployment approval.
+
+## NGINX reference basis
+
+The official documentation places `ngx_stream_map_module` in stream context and `ngx_http_map_module` in HTTP context. Their implementations register variables through separate `ngx_stream_add_variable()` and `ngx_http_add_variable()` APIs. See [stream map module](https://nginx.org/en/docs/stream/ngx_stream_map_module.html), [HTTP map module](https://nginx.org/en/docs/http/ngx_http_map_module.html), [stream variable registration](https://github.com/nginx/nginx/blob/master/src/stream/ngx_stream_variables.c), and [HTTP map implementation](https://nginx.googlesource.com/nginx/%2B/refs/tags/nginx-1.2.4/src/http/modules/ngx_http_map_module.c).
