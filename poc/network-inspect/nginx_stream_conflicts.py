@@ -62,6 +62,7 @@ def _extract(text: str, *, candidate: bool) -> tuple[StreamSymbols, list[str]]:
     stack = ["stream"] if candidate else []
     pending = []
     listens, maps, upstreams = [], [], []
+    server_blocks = 0
     for token in tokens:
         if token.kind == "file_marker":
             continue
@@ -75,7 +76,9 @@ def _extract(text: str, *, candidate: bool) -> tuple[StreamSymbols, list[str]]:
             name, args = pending[0].value, pending[1:]
             if name == "stream" and (candidate or stack):
                 diagnostics.append(f"line {token.line}: nested stream block is unsupported")
-            if tuple(stack) == ("stream",) and name == "map":
+            if name == "server" and tuple(stack) == ("stream",):
+                server_blocks += 1
+            if name == "map" and tuple(stack) in (("stream",), ("http",)):
                 if len(args) != 2 or not args[1].value.startswith("$") or len(args[1].value) < 2:
                     diagnostics.append(f"line {pending[0].line}: malformed stream map declaration")
                 else:
@@ -120,6 +123,10 @@ def _extract(text: str, *, candidate: bool) -> tuple[StreamSymbols, list[str]]:
     expected_depth = 1 if candidate else 0
     if len(stack) != expected_depth:
         diagnostics.append(f"unbalanced stream configuration contexts: {stack!r}")
+    if candidate and server_blocks == 0:
+        diagnostics.append("candidate include has no stream server block")
+    if candidate and not listens:
+        diagnostics.append("candidate include has no parseable stream listen directive")
     return StreamSymbols(tuple(listens), tuple(maps), tuple(upstreams)), diagnostics
 
 
