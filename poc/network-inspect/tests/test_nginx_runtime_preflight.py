@@ -31,9 +31,9 @@ def _dump(root=ROOT, include=RUNTIME):
         "events {}\n"
         "stream {\n"
         f"  include {include};\n"
-        "}\n"
         f"# configuration file {include}:\n"
         "server { listen 127.0.0.1:443; }\n"
+        "}\n"
     )
 
 
@@ -71,9 +71,10 @@ class TestRuntimePreflight(unittest.TestCase):
 
     def test_listener_from_another_active_source_blocks(self):
         dump = _dump().replace(
-            "events {}\n",
-            "events {}\n# configuration file /etc/nginx/other-stream.conf:\n"
-            "stream { server { listen 203.0.113.10:8443; } }\n"
+            f"  include {RUNTIME};\n",
+            "# configuration file /etc/nginx/other-stream.conf:\n"
+            "server { listen 203.0.113.10:8443; }\n"
+            f"  include {RUNTIME};\n"
         )
         result = _inspect(
             nginx_test_stdout=dump,
