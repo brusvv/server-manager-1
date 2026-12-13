@@ -373,7 +373,7 @@ class TestScopeContract(unittest.TestCase):
         rr = nginx_renderer.render(plan)
         self.assertTrue(rr.valid)
         self.assertEqual(len(rr.artifacts), 1)
-        self.assertEqual(rr.artifacts[0].target_name, nginx_group["group_id"])
+        self.assertEqual(rr.artifacts[0].target_name, "stream")
         self.assertEqual(rr.diagnostics, [])
         # the caddy group's own identifiers must never leak into the
         # rendered nginx artifact or any diagnostic - proof this
@@ -396,16 +396,21 @@ class TestScopeContract(unittest.TestCase):
         plan = plan_ir.assemble([good_group, broken_group])
 
         rr = nginx_renderer.render(plan)
-        rendered_group_ids = {a.target_name for a in rr.artifacts}
+        self.assertEqual(len(rr.artifacts), 1)
+        self.assertEqual(rr.artifacts[0].target_name, "stream")
+        rendered_content = rr.artifacts[0].content
         diagnosed_group_ids = {d.resource_id for d in rr.diagnostics}
-        self.assertIn(good_group["group_id"], rendered_group_ids)
+        self.assertIn("upstream a ", rendered_content)
+        self.assertIn("upstream b ", rendered_content)
         self.assertIn(broken_group["group_id"], diagnosed_group_ids)
-        # every nginx-owned group_id is accounted for somewhere
-        for g in (good_group, broken_group):
-            self.assertTrue(
-                g["group_id"] in rendered_group_ids or g["group_id"] in diagnosed_group_ids,
-                f"group {g['group_id']!r} vanished silently",
-            )
+        # Every nginx-owned service is represented in the aggregate
+        # artifact or its group has an explicit diagnostic.
+        for group in (good_group, broken_group):
+            if group is good_group:
+                for service in group["services"]:
+                    self.assertIn(f"upstream {service['service_id']} ", rendered_content)
+            else:
+                self.assertIn(group["group_id"], diagnosed_group_ids)
 
 
 if __name__ == "__main__":
