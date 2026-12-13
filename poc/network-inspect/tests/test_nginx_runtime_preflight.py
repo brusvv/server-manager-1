@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Tests for the read-only NGINX runtime preflight orchestrator."""
+
+from __future__ import annotations
+
+import unittest
+
+import _loader  # noqa: F401
+from nginx_runtime_preflight import BLOCKED, SAFE_TO_CONSIDER, inspect_runtime_preflight
+
+
+HOST = "/srv/server-manager/stream.conf"
+RUNTIME = "/etc/nginx/server-manager/stream.conf"
+ROOT = "/etc/nginx/nginx.conf"
+CONTAINER = "0123456789abcdef"
+
+
+def _mounts():
+    return [{
+        "Type": "bind",
+        "Source": "/srv/server-manager",
+        "Destination": "/etc/nginx/server-manager",
+        "RW": True,
+    }]
+
+
+def _dump(root=ROOT, include=RUNTIME):
+    return (
+        f"# configuration file {root}:\n"
+        "events {}\n"
+        "stream {\n"
+        f"  include {include};\n"
+        "}\n"
+        f"# configuration file {include}:\n"
+        "# managed stream fragment\n"
+    )
+
+
+def _inspect(**overrides):
+    args = {
+        "actual_container_id": CONTAINER,
+        "expected_container_id": CONTAINER,
+        "mounts": _mounts(),
+        "nginx_test_exit_code": 0,
+        "nginx_test_stdout": _dump(),
+        "expected_host_include_path": HOST,
+        "expected_runtime_include_path": RUNTIME,
+        "expected_root_config_path": ROOT,
+    }
+    args.update(overrides)
+    return inspect_runtime_preflight(**args)
+
+
+class TestRuntimePreflight(unittest.TestCase):
+    def test_complete_matching_evidence_is_safe_to_consider(self):
+        result = _inspect()
+        self.assertEqual(result.status, SAFE_TO_CONSIDER)
+        self.assertTrue(result.valid)
+        self.assertEqual(result.container_id, CONTAINER)
+        self.assertIsNotNone(result.mapping)
+        self.assertIsNotNone(result.nginx_inspection)
+        self.assertEqual(result.diagnostics, ())
+
+    def test_missing_actual_container_id_blocks(self):
+        result = _inspect(actual_container_id="")
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("actual container ID is missing" in x for x in result.diagnostics))
+
+    def test_container_id_mismatch_blocks(self):
+        result = _inspect(actual_container_id="fedcba9876543210")
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("does not match" in x for x in result.diagnostics))
+
+    def test_missing_expected_container_id_blocks(self):
+        result = _inspect(expected_container_id=None)
+        self.assertEqual(result.status, BLOCKED)
+
+    def test_nonzero_nginx_exit_blocks_without_parsing_stdout(self):
+        result = _inspect(nginx_test_exit_code=1)
+        self.assertEqual(result.status, BLOCKED)
+        self.assertIsNone(result.nginx_inspection)
+        self.assertTrue(any("command failed" in x for x in result.diagnostics))
+
+    def test_successful_nginx_command_with_empty_stdout_blocks(self):
+        result = _inspect(nginx_test_stdout="  ")
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("empty stdout" in x for x in result.diagnostics))
+
+    def test_invalid_mount_mapping_blocks(self):
+        result = _inspect(mounts=[])
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("mount mapping:" in x for x in result.diagnostics))
+
+    def test_include_declared_by_unexpected_config_blocks(self):
+        result = _inspect(nginx_test_stdout=_dump(root="/etc/nginx/other.conf"))
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("not expected root config" in x for x in result.diagnostics))
+
+    def test_invalid_dump_topology_blocks(self):
+        result = _inspect(nginx_test_stdout=_dump().replace("stream {", "http {"))
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("nginx -T inspection:" in x for x in result.diagnostics))
+
+    def test_expected_root_config_must_be_normalized_absolute_path(self):
+        result = _inspect(expected_root_config_path="etc/nginx/nginx.conf")
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("expected root config path" in x for x in result.diagnostics))
+
+    def test_boolean_exit_code_is_not_accepted_as_integer(self):
+        result = _inspect(nginx_test_exit_code=False)
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("exit code must be an integer" in x for x in result.diagnostics))
+
+    def test_all_independent_failures_are_reported(self):
+        result = _inspect(
+            actual_container_id="wrong",
+            mounts=[],
+            nginx_test_exit_code=2,
+        )
+        self.assertEqual(result.status, BLOCKED)
+        self.assertGreaterEqual(len(result.diagnostics), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
