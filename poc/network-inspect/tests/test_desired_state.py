@@ -149,6 +149,11 @@ class TestExposureIpContract(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("ip_exposure_mismatch", [e.code for e in result.errors])
 
+    def test_cgnat_address_is_not_public_exposure(self):
+        result = ds.validate(self._document("public", "specific", "100.64.0.10"))
+        self.assertFalse(result.valid)
+        self.assertIn("ip_exposure_mismatch", [e.code for e in result.errors])
+
     def test_localhost_specific_must_be_loopback_bind(self):
         result = ds.validate(self._document("localhost", "specific", "192.168.1.10"))
         self.assertFalse(result.valid)
