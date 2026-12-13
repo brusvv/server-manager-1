@@ -30,9 +30,9 @@ def _dump():
         "events {}\n"
         "stream {\n"
         f"  include {RUNTIME};\n"
-        "}\n"
         f"# configuration file {RUNTIME}:\n"
         "server { listen 127.0.0.1:443; }\n"
+        "}\n"
     )
 
 class FakeRunner:
