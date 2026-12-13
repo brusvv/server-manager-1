@@ -76,9 +76,15 @@ def collect_path_evidence(
         return FilesystemCollectionResult(
             False, None, ("platform lacks required O_DIRECTORY/O_NOFOLLOW flags",)
         )
-    if not getattr(os_api, "supports_dir_fd", None) or os_api.stat not in os_api.supports_dir_fd:
+    supported_dir_fd = getattr(os_api, "supports_dir_fd", None)
+    if (
+        not supported_dir_fd
+        or os_api.open not in supported_dir_fd
+        or os_api.stat not in supported_dir_fd
+    ):
         return FilesystemCollectionResult(
-            False, None, ("platform lacks descriptor-relative stat support",)
+            False, None,
+            ("platform lacks descriptor-relative open/stat support",)
         )
 
     flags = os_api.O_RDONLY | os_api.O_DIRECTORY | os_api.O_NOFOLLOW
