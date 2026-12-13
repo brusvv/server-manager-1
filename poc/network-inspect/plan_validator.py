@@ -178,6 +178,18 @@ def _is_valid_ipv4(s: Any) -> bool:
     return all(0 <= int(octet) <= 255 for octet in m.groups())
 
 
+_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _is_valid_sni_hostname(value: Any) -> bool:
+    if not isinstance(value, str) or not value or len(value) > 253 or value.endswith("."):
+        return False
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", value):
+        return False
+    labels = value.split(".")
+    return all(1 <= len(label) <= 63 and _DNS_LABEL_RE.fullmatch(label) for label in labels)
+
+
 @dataclass
 class Diagnostic:
     code: str
@@ -330,6 +342,12 @@ def _validate_structure(plan: Any) -> list:
                         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                             _err(diags, "invalid_routing_match_values", sid, f"{spath}.routing.match",
                                  "match values must be a list of strings")
+                        elif "sni" in match:
+                            for hostname_index, hostname in enumerate(values):
+                                if not _is_valid_sni_hostname(hostname):
+                                    _err(diags, "invalid_sni_hostname", sid,
+                                         f"{spath}.routing.match.sni[{hostname_index}]",
+                                         f"{hostname!r} is not a valid DNS hostname for TLS SNI")
 
             required_capabilities = svc.get("required_capabilities")
             if not isinstance(required_capabilities, list) or not all(isinstance(c, str) for c in required_capabilities):

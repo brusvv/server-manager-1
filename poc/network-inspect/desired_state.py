@@ -94,6 +94,8 @@ PUBLIC API
 from __future__ import annotations
 
 from dataclasses import dataclass, field as dc_field
+import ipaddress
+import re
 from typing import Any, Optional
 
 SCHEMA_VERSION = "desired-state-1"
@@ -128,6 +130,25 @@ _DENYLISTED_NORMALIZED = {
 
 def _normalize(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum())
+
+
+_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _is_valid_sni_hostname(value: Any) -> bool:
+    """Accept ASCII DNS host names only; reject IP literals, wildcards,
+    empty labels, overlong labels, and config-significant characters.
+    Internationalized names must be supplied in IDNA A-label form.
+    """
+    if not isinstance(value, str) or not value or len(value) > 253 or value.endswith("."):
+        return False
+    try:
+        ipaddress.ip_address(value)
+        return False
+    except ValueError:
+        pass
+    labels = value.split(".")
+    return all(1 <= len(label) <= 63 and _DNS_LABEL_RE.fullmatch(label) for label in labels)
 
 
 @dataclass
@@ -368,6 +389,11 @@ def _validate_tls(errors: list[ValidationError], tls: Any, path: str) -> None:
     if sni_values is not None:
         if not isinstance(sni_values, list) or not all(isinstance(v, str) for v in sni_values):
             _err(errors, "invalid_type", f"{path}.sni_values", "sni_values must be a list of strings")
+        else:
+            for index, hostname in enumerate(sni_values):
+                if not _is_valid_sni_hostname(hostname):
+                    _err(errors, "invalid_sni_hostname", f"{path}.sni_values[{index}]",
+                         f"{hostname!r} is not a valid DNS hostname for TLS SNI")
 
 
 def _validate_quic(errors: list[ValidationError], quic: Any, path: str) -> None:

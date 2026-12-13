@@ -706,5 +706,25 @@ class TestBackendEndpointInvariant(unittest.TestCase):
         self.assertTrue(result.valid, result.diagnostics)
 
 
+class TestSniHostnameValidation(unittest.TestCase):
+    def test_invalid_sni_hostname_is_rejected(self):
+        plan = _shared_tcp_plan_ir()
+        plan["groups"][0]["services"][0]["routing"]["match"]["sni"] = [
+            "good.example.com", "bad.example; include /etc/passwd"
+        ]
+        result = plan_validator.validate_plan(plan)
+        self.assertFalse(result.valid)
+        self.assertIn("invalid_sni_hostname", [d.code for d in result.diagnostics])
+
+    def test_ip_literal_and_wildcard_are_rejected(self):
+        for value in ("127.0.0.1", "*.example.com"):
+            with self.subTest(value=value):
+                plan = _shared_tcp_plan_ir()
+                plan["groups"][0]["services"][0]["routing"]["match"]["sni"] = [value]
+                result = plan_validator.validate_plan(plan)
+                self.assertFalse(result.valid)
+                self.assertIn("invalid_sni_hostname", [d.code for d in result.diagnostics])
+
+
 if __name__ == "__main__":
     unittest.main()
