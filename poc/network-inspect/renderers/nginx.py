@@ -171,6 +171,8 @@ import plan_ir
 
 PROVIDER = "nginx"
 SUPPORTED_TOPOLOGY = "SHARED_TCP_SNI"
+TARGET_KIND = "nginx_stream"
+TARGET_NAME = "stream"
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -293,15 +295,79 @@ def render(plan: Any) -> RenderResult:
             else:
                 claimed_by[key] = gid
 
-    artifacts = []
+    group_artifacts = []
     for g in sorted(nginx_groups, key=lambda g: g.get("group_id") or ""):
         artifact, group_diags = _render_group(g)
         diags.extend(group_diags)
         if artifact is not None:
-            artifacts.append(artifact)
+            group_artifacts.append(artifact)
+
+    artifacts = []
+    if group_artifacts:
+        artifacts = [_aggregate_stream_artifacts(group_artifacts, diags)]
 
     valid = not any(d.severity == "error" for d in diags)
     return RenderResult(valid, PROVIDER, artifacts, diags)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# One-artifact composition
+# ─────────────────────────────────────────────────────────────────────
+
+def _aggregate_stream_artifacts(group_artifacts: list, diags: list) -> Artifact:
+    """Compose independently validated group fragments into one nginx
+    stream{} artifact. nginx permits one top-level stream context per
+    configuration; each group contributes its own map/upstream/server
+    directives inside that shared context.
+    """
+    bodies = []
+    seen_maps: dict = {}
+    seen_upstreams: dict = {}
+
+    for artifact in group_artifacts:
+        lines = artifact.content.splitlines()
+        group_id = artifact.artifact_id.removeprefix("nginx:")
+        if len(lines) < 3 or lines[0].strip() != "stream {" or lines[-1].strip() != "}":
+            _err(diags, "malformed_group_artifact", group_id, "$.content",
+                 "internal group renderer did not return one complete stream{} fragment")
+            continue
+
+        body = lines[1:-1]
+        for line in body:
+            map_match = re.match(
+                r"^\\s*map\\s+\\$ssl_preread_server_name\\s+\\$(\\w+)\\s*\\{",
+                line,
+            )
+            if map_match:
+                name = map_match.group(1)
+                prior = seen_maps.get(name)
+                if prior is not None and prior != group_id:
+                    _err(diags, "duplicate_map_identifier", group_id, "$.content",
+                         f"nginx map variable {name!r} is also used by group {prior!r}")
+                else:
+                    seen_maps[name] = group_id
+
+            upstream_match = re.match(r"^\\s*upstream\\s+(\\w+)\\s+\\{", line)
+            if upstream_match:
+                name = upstream_match.group(1)
+                prior = seen_upstreams.get(name)
+                if prior is not None and prior != group_id:
+                    _err(diags, "duplicate_backend_identifier", group_id, "$.content",
+                         f"nginx upstream identifier {name!r} is also used by group {prior!r}")
+                else:
+                    seen_upstreams[name] = group_id
+
+        if bodies:
+            bodies.append("")
+        bodies.extend(body)
+
+    content = "\\n".join(["stream {"] + bodies + ["}"]) + "\\n"
+    return Artifact(
+        artifact_id="nginx:stream",
+        target_kind=TARGET_KIND,
+        target_name=TARGET_NAME,
+        content=content,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -414,7 +480,7 @@ def _render_group(group: dict):
     content = _render_stream_block(gid, listener, entries, map_lines, proxy_protocol_needed)
     artifact = Artifact(
         artifact_id=f"nginx:{gid}",
-        target_kind="nginx_stream_server_block",
+        target_kind=TARGET_KIND,
         target_name=gid,
         content=content,
     )
