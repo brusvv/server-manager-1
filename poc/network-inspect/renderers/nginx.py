@@ -346,8 +346,8 @@ def render_stream_include(plan: Any) -> RenderResult:
         return RenderResult(False, PROVIDER, [], result.diagnostics)
 
     source = result.artifacts[0]
-    prefix = "stream {\\n"
-    suffix = "}\\n"
+    prefix = "stream {\n"
+    suffix = "}\n"
     if not source.content.startswith(prefix) or not source.content.endswith(suffix):
         _err(result.diagnostics, "malformed_stream_wrapper", source.artifact_id, "$.content",
              "base renderer did not return the expected complete stream{} wrapper")
