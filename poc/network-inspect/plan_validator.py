@@ -196,15 +196,12 @@ def _ip_matches_exposure(value: Any, exposure: Any) -> bool:
             ipaddress.ip_network("192.168.0.0/16"),
         ))
     if exposure == "public":
-        return not (
-            address.is_loopback or address.is_link_local
-            or address.is_unspecified or address.is_multicast
-            or any(address in network for network in (
-                ipaddress.ip_network("10.0.0.0/8"),
-                ipaddress.ip_network("172.16.0.0/12"),
-                ipaddress.ip_network("192.168.0.0/16"),
-            ))
+        documentation_ranges = (
+            ipaddress.ip_network("192.0.2.0/24"),
+            ipaddress.ip_network("198.51.100.0/24"),
+            ipaddress.ip_network("203.0.113.0/24"),
         )
+        return address.is_global or any(address in network for network in documentation_ranges)
     return False
 
 
