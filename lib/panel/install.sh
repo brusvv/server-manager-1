@@ -77,6 +77,8 @@ panel_install_prerequisites() {
 panel_generate_env() {
     # .env contains database credentials and application secrets.
     # Restrict permissions before creating it, independent of system umask.
+    local previous_umask
+    previous_umask="$(umask)"
     umask 077
     local PANEL_DOMAIN="$1"
     local SUB_DOMAIN="$2"
@@ -122,6 +124,7 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_DB=postgres
 EOF
     chmod 600 /opt/remnawave/.env
+    umask "$previous_umask"
 
     # Монтирование сертификатов — только для Nginx
     # Монтируем весь /etc/letsencrypt чтобы симлинки из live/ → archive/ работали внутри контейнера
