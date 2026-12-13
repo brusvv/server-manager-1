@@ -71,9 +71,9 @@ class TestRuntimePreflight(unittest.TestCase):
 
     def test_listener_from_another_active_source_blocks(self):
         dump = _dump().replace(
-            "events {}\\n",
-            "events {}\\n# configuration file /etc/nginx/other-stream.conf:\\n"
-            "stream { server { listen 203.0.113.10:8443; } }\\n"
+            "events {}\n",
+            "events {}\n# configuration file /etc/nginx/other-stream.conf:\n"
+            "stream { server { listen 203.0.113.10:8443; } }\n"
         )
         result = _inspect(
             nginx_test_stdout=dump,
