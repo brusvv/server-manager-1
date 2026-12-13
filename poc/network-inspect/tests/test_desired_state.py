@@ -72,5 +72,41 @@ class TestBackendHint(unittest.TestCase):
         self.assertIn("missing_field", [e.code for e in result.errors])
 
 
+class TestSniHostnameValidation(unittest.TestCase):
+    def _document(self, values):
+        doc = _doc({"loopback_port": 8443})
+        doc["services"][0]["tls"] = {"mode": "passthrough", "sni_values": values}
+        return doc
+
+    def test_valid_dns_hostname_is_accepted(self):
+        result = ds.validate(self._document(["xray.example.com", "xn--bcher-kva.example"]))
+        self.assertTrue(result.valid, result.errors)
+
+    def test_empty_sni_list_is_accepted_for_default_backend(self):
+        result = ds.validate(self._document([]))
+        self.assertTrue(result.valid, result.errors)
+
+    def test_config_injection_characters_are_rejected(self):
+        for value in ("bad.example; include /etc/passwd", "bad.example\\nstream {", "bad$host.example"):
+            with self.subTest(value=value):
+                result = ds.validate(self._document([value]))
+                self.assertFalse(result.valid)
+                self.assertIn("invalid_sni_hostname", [e.code for e in result.errors])
+
+    def test_wildcard_and_ip_literal_are_rejected(self):
+        for value in ("*.example.com", "127.0.0.1", "2001:db8::1"):
+            with self.subTest(value=value):
+                result = ds.validate(self._document([value]))
+                self.assertFalse(result.valid)
+                self.assertIn("invalid_sni_hostname", [e.code for e in result.errors])
+
+    def test_empty_label_and_overlong_label_are_rejected(self):
+        for value in ("a..example.com", ("a" * 64) + ".example.com"):
+            with self.subTest(value=value):
+                result = ds.validate(self._document([value]))
+                self.assertFalse(result.valid)
+                self.assertIn("invalid_sni_hostname", [e.code for e in result.errors])
+
+
 if __name__ == "__main__":
     unittest.main()
