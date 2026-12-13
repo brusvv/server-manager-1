@@ -79,6 +79,16 @@ class TestNginxStreamConflicts(unittest.TestCase):
             "server { listen 203.0.113.10:443; }")
         self.assertTrue(result.valid, result.diagnostics + result.conflicts)
 
+    def test_map_variable_collision_across_http_and_stream_scopes_is_rejected(self):
+        other = ("http {\\n"
+                 "  map $host $shared_variable { default old; }\\n"
+                 "}\\n")
+        result = inspect_stream_conflicts(
+            _active("", other),
+            "map $ssl_preread_server_name $shared_variable { default new; }\\n"
+            "server { listen 203.0.113.10:443; }")
+        self.assertTrue(any("map variable collision" in item for item in result.conflicts))
+
     def test_unresolved_hostname_is_conservatively_wildcard(self):
         result = inspect_stream_conflicts(
             _active("server { listen nginx.internal:443; }"),
