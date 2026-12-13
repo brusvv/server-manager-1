@@ -17,7 +17,7 @@ panel_install_prerequisites() {
     }
     apt-get -o DPkg::Lock::Timeout=300 update -y -q
     PKGS=(curl wget git nano htop socat jq openssl ca-certificates gnupg \
-          lsb-release dnsutils unzip cron)
+          lsb-release dnsutils unzip cron ufw openssh-client)
     if [ "$web_server" = "1" ]; then
         PKGS+=(certbot python3-certbot-dns-cloudflare)
         [ "$cert_method" = "3" ] && PKGS+=(python3-pip)
@@ -31,18 +31,53 @@ panel_install_prerequisites() {
     systemctl is-active --quiet cron || systemctl start cron
     systemctl is-enabled --quiet cron || systemctl enable cron
     ok "Системные пакеты"
-    ! command -v docker &>/dev/null && {
+    if ! command -v docker >/dev/null 2>&1; then
         curl -fsSL https://get.docker.com | sh >/dev/null 2>&1 # intentional: official Docker installer
         systemctl enable docker >/dev/null 2>&1
         ok "Docker установлен"
-    } || ok "Docker: $(docker --version | cut -d' ' -f3 | tr -d ',')"
-    ufw allow 22/tcp  comment 'SSH'   >/dev/null 2>&1
-    ufw allow 443/tcp comment 'HTTPS' >/dev/null 2>&1
-    ufw --force enable >/dev/null 2>&1
-    ok "UFW настроен"
+    else
+        ok "Docker: $(docker --version | cut -d' ' -f3 | tr -d ',')"
+    fi
+
+    # Docker Engine can exist without the Compose V2 plugin. Detect this
+    # before generating configuration or starting any containers.
+    if ! docker compose version >/dev/null 2>&1; then
+        info "Docker Compose V2 не найден — устанавливаем пакет..."
+        if apt-cache show docker-compose-plugin >/dev/null 2>&1; then
+            apt-get -o DPkg::Lock::Timeout=300 install -y -q docker-compose-plugin
+        elif apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+            apt-get -o DPkg::Lock::Timeout=300 install -y -q docker-compose-v2
+        else
+            die "Docker Compose V2 недоступен в настроенных APT-репозиториях. Установите Docker Compose V2 и повторите установку."
+        fi
+        docker compose version >/dev/null 2>&1 || die "Docker Compose V2 установлен, но команда 'docker compose' не работает."
+    fi
+    ok "Docker Compose: $(docker compose version --short 2>/dev/null || docker compose version | head -1)"
+
+    # Determine the effective SSH daemon port before enabling UFW. Opening
+    # only 22/tcp can lock out servers configured on a non-default port.
+    local ssh_port=""
+    if command -v sshd >/dev/null 2>&1; then
+        ssh_port="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2; exit }' || true)"
+    fi
+    if [ -z "$ssh_port" ] && [ -n "${SSH_CONNECTION:-}" ]; then
+        ssh_port="${SSH_CONNECTION##* }"
+    fi
+    if ! [[ "$ssh_port" =~ ^[0-9]+$ ]] || [ "$ssh_port" -lt 1 ] || [ "$ssh_port" -gt 65535 ]; then
+        die "Не удалось определить фактический SSH-порт. UFW не включён, чтобы не потерять доступ к серверу."
+    fi
+
+    ufw allow "$ssh_port/tcp" comment 'SSH' >/dev/null 2>&1 || die "Не удалось разрешить SSH-порт $ssh_port в UFW."
+    ufw allow 80/tcp comment 'HTTP' >/dev/null 2>&1 || die "Не удалось разрешить HTTP в UFW."
+    ufw allow 443/tcp comment 'HTTPS' >/dev/null 2>&1 || die "Не удалось разрешить HTTPS в UFW."
+    ufw --force enable >/dev/null 2>&1 || die "Не удалось включить UFW."
+    ok "UFW настроен (SSH: $ssh_port/tcp, HTTP/HTTPS: 80/443)"
 }
 
 panel_generate_env() {
+    # .env contains database credentials and application secrets.
+    # Restrict permissions before creating it, independent of system umask.
+    umask 077
     local PANEL_DOMAIN="$1"
     local SUB_DOMAIN="$2"
     local WEB_SERVER="$3"
@@ -86,6 +121,7 @@ POSTGRES_USER=postgres
 POSTGRES_PASSWORD=postgres
 POSTGRES_DB=postgres
 EOF
+    chmod 600 /opt/remnawave/.env
 
     # Монтирование сертификатов — только для Nginx
     # Монтируем весь /etc/letsencrypt чтобы симлинки из live/ → archive/ работали внутри контейнера
@@ -257,6 +293,8 @@ panel_install() {
     panel_generate_env "$PANEL_DOMAIN" "$SUB_DOMAIN" "$WEB_SERVER"
 
     panel_generate_compose "$WEB_SERVER" "$MODE" "$CERT_VOLUMES" "$PANEL_DOMAIN" "$SUB_DOMAIN" "$SELFSTEAL_DOMAIN"
+    # docker-compose.yml receives generated node/API secrets later in setup_api().
+    chmod 600 /opt/remnawave/docker-compose.yml
 
     # Core/Runtime adapter seam (docs/CORE_RUNTIME_CONTRACTS.md,
     # lib/core/deployment.sh, lib/core/adapter_webserver.sh): resolve the
