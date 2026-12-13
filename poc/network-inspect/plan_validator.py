@@ -153,7 +153,6 @@ a `sorted()` list before any diagnostic is emitted from it.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Optional
@@ -185,11 +184,8 @@ _DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 def _is_valid_sni_hostname(value: Any) -> bool:
     if not isinstance(value, str) or not value or len(value) > 253 or value.endswith("."):
         return False
-    try:
-        ipaddress.ip_address(value)
+    if re.fullmatch(r"\\d{1,3}(?:\\.\\d{1,3}){3}", value):
         return False
-    except ValueError:
-        pass
     labels = value.split(".")
     return all(1 <= len(label) <= 63 and _DNS_LABEL_RE.fullmatch(label) for label in labels)
 
