@@ -115,7 +115,7 @@ def _extract(text: str, *, candidate: bool) -> tuple[StreamSymbols, list[str]]:
             if not stack:
                 diagnostics.append(f"line {token.line}: unmatched closing brace")
             elif candidate and len(stack) == 1:
-                diagnostics.append(f"line {token.line}: candidate closes enclosing stream context")
+                diagnostics.append(f"line {token.line}: candidate closes its enclosing stream context")
             else:
                 stack.pop()
     if pending:
