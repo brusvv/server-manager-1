@@ -2,6 +2,8 @@
 
 **Status: experimental research PoC. Not part of the product.**
 
+Current planning-safety contract: [`SAFETY_POLICY.md`](./SAFETY_POLICY.md). The POC remains experimental and is not connected to installer flows.
+
 - Not sourced by `server-manager.sh`.
 - Not registered in `lib/cli/router.sh`.
 - Does not read, write, or import anything under `lib/`, except an
