@@ -23,7 +23,9 @@ def _dump(stream_body=None, extra_files=""):
         "stream {\n"
         f"{stream_body}"
         "}\n"
-        f"{extra_files}"
+        + (f"# configuration file {INCLUDE}:\n# included stream fragment\n"
+           if INCLUDE in stream_body else "")
+        + f"{extra_files}"
     )
 
 
@@ -97,11 +99,33 @@ class TestNginxDumpInspector(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertEqual(len(result.matching_includes), 0)
 
-    def test_include_without_file_marker_is_rejected(self):
-        dump = "events {}\nstream {\n" + f"include {INCLUDE};\n" + "}\n"
+    def test_include_without_declaring_file_marker_is_rejected(self):
+        dump = (
+            "events {}\nstream {\n"
+            + f"include {INCLUDE};\n"
+            + "}\n"
+            + f"# configuration file {INCLUDE}:\n# fragment\n"
+        )
         result = inspect_nginx_dump(dump, INCLUDE)
         self.assertFalse(result.valid)
         self.assertTrue(any("no nginx -T configuration file source marker" in x for x in result.diagnostics))
+
+    def test_include_target_must_appear_as_an_nginx_t_source_marker(self):
+        dump = (
+            f"# configuration file {ROOT}:\n"
+            + "events {}\nstream {\n"
+            + f"include {INCLUDE};\n"
+            + "}\n"
+        )
+        result = inspect_nginx_dump(dump, INCLUDE)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("source marker" in x for x in result.diagnostics))
+
+    def test_duplicate_target_source_markers_are_rejected(self):
+        dump = _dump() + f"# configuration file {INCLUDE}:\n# duplicate\n"
+        result = inspect_nginx_dump(dump, INCLUDE)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("source marker" in x for x in result.diagnostics))
 
     def test_unbalanced_braces_are_rejected(self):
         result = inspect_nginx_dump(_dump() + "http {\n", INCLUDE)
