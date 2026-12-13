@@ -1,0 +1,40 @@
+name: network-inspect POC
+
+on:
+  push:
+    branches:
+      - "poc/network-inspect-*"
+    paths:
+      - "poc/network-inspect/**"
+      - ".github/workflows/network-inspect-poc.yml"
+  pull_request:
+    paths:
+      - "poc/network-inspect/**"
+      - ".github/workflows/network-inspect-poc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: POC unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile POC modules
+        run: python -m compileall -q poc/network-inspect
+
+      - name: Run POC unit tests
+        run: |
+          python -m unittest discover \
+            -s poc/network-inspect/tests \
+            -p 'test_*.py' \
+            -v
