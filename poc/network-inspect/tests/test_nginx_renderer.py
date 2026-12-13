@@ -35,6 +35,15 @@ def _svc_entry(service_id, ip="203.0.113.10", port=443, sni=None, backend_port=8
     )
 
 
+def _ngroup(service_ids, ip="203.0.113.10", port=443):
+    services = [
+        _svc_entry(sid, ip=ip, port=port, sni=[f"{sid}.example.com"],
+                   backend_port=8443 + index)
+        for index, sid in enumerate(service_ids)
+    ]
+    return plan_ir.build_group("SHARED_TCP_SNI", "nginx", services)
+
+
 class TestHappyPath(unittest.TestCase):
     def test_minimal_shared_tcp_sni_group(self):
         doc = _doc(
@@ -48,7 +57,7 @@ class TestHappyPath(unittest.TestCase):
         rr = nginx_renderer.render(result["plan_ir"])
         self.assertTrue(rr.valid, rr.diagnostics)
         self.assertEqual(len(rr.artifacts), 1)
-        self.assertEqual(rr.artifacts[0].target_kind, "nginx_stream_server_block")
+        self.assertEqual(rr.artifacts[0].target_kind, "nginx_stream")
 
     def test_multiple_services_share_one_listener(self):
         plan = plan_ir.assemble([plan_ir.build_group("SHARED_TCP_SNI", "nginx", [
