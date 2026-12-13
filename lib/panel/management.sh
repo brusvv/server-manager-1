@@ -3,119 +3,83 @@
 # ── Автообновление скрипта ────────────────────────────────────────
 panel_update_script() {
     header "Обновление скрипта"
-    local repo_url="https://raw.githubusercontent.com/stump3/server-manager/main"
-    local archive_url="https://github.com/stump3/server-manager/archive/refs/heads/main.tar.gz"
-    info "Проверяем обновления..."
 
-    # Получаем версию с GitHub (только loader для проверки версии)
-    local tmp_ver; tmp_ver=$(mktemp)
-    if ! curl -fsSL "${repo_url}/lib/common.sh" -o "$tmp_ver" 2>/dev/null || [ ! -s "$tmp_ver" ]; then
-        rm -f "$tmp_ver"
-        warn "Не удалось получить версию с GitHub"
+    # Keep updater and bootstrap pinned to the same canonical repository/ref.
+    local repo_owner="${REPO_OWNER:-brusvv}"
+    local repo_name="${REPO_NAME:-server-manager-1}"
+    local repo_branch="${REPO_BRANCH:-beta-1}"
+    local repo_url="https://github.com/${repo_owner}/${repo_name}.git"
+    info "Источник обновлений: ${repo_owner}/${repo_name} @ ${repo_branch}"
+
+    local script_dir
+    if [ -n "${SCRIPT_DIR:-}" ] && [ -d "$SCRIPT_DIR" ]; then
+        script_dir="$(cd "$SCRIPT_DIR" && pwd)"
+    else
+        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)" || {
+            warn "Не удалось определить каталог server-manager"
+            return 1
+        }
+    fi
+
+    if ! command -v git >/dev/null 2>&1 || [ ! -d "${script_dir}/.git" ]; then
+        warn "Локальная Git-копия не найдена. Безопасное обновление невозможно."
+        info "Повторно установите менеджер через bootstrap из ${repo_owner}/${repo_name}."
         return 1
     fi
 
-    local remote_ver; remote_ver=$(grep "^SCRIPT_VERSION_STATIC=" "$tmp_ver" | head -1         | sed 's/SCRIPT_VERSION_STATIC=//;s/[^a-zA-Z0-9._-]//g' | tr -d " ")
-    rm -f "$tmp_ver"
-    local local_ver; local_ver="$SCRIPT_VERSION"
-
-    info "Локальная версия: $local_ver"
-    info "Версия на GitHub: ${remote_ver:-неизвестна}"
-    echo ""
-
-    if [ -n "$remote_ver" ] && [ "$remote_ver" = "$local_ver" ]; then
-        ok "Установлена актуальная версия."
-        echo ""
-        if ! confirm "Переустановить всё равно?" n; then return; fi
-    elif [ -n "$remote_ver" ] && [[ "$local_ver" > "$remote_ver" ]]; then
-        warn "Локальная версия новее GitHub."
-        echo ""
-        if ! confirm "Перезаписать локальную версию версией с GitHub?" n; then return; fi
-    else
-        if ! confirm "Обновить до ${remote_ver:-последней версии}?" y; then return; fi
+    local current_branch current_remote
+    current_branch="$(git -C "$script_dir" branch --show-current 2>/dev/null)" || {
+        warn "Не удалось определить текущую Git-ветку"
+        return 1
+    }
+    if [ "$current_branch" != "$repo_branch" ]; then
+        warn "Текущая ветка: ${current_branch:-detached}; ожидается $repo_branch."
+        warn "Обновление отменено — сначала переключитесь на целевую ветку вручную."
+        return 1
     fi
 
-    # SCRIPT_DIR экспортируется из server-manager.sh и всегда указывает на корень репо.
-    # Не используем BASH_SOURCE[0] — внутри sourced модуля он указывает на
-    # lib/panel/management.sh (после разбиения panel.sh на подмодули).
-    local script_path script_dir
-    if [ -n "${SCRIPT_DIR:-}" ] && [ -d "$SCRIPT_DIR" ]; then
-        script_dir="$SCRIPT_DIR"
-    else
-        # Fallback: идём на три уровня вверх от lib/panel/management.sh
-        # (management.sh → lib/panel/ → lib/ → корень репозитория),
-        # чтобы script_dir указывал на то же место, что и раньше,
-        # когда эта функция жила прямо в lib/panel.sh (там было /lib/../).
-        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
-    fi
-    script_path="${script_dir}/server-manager.sh"
+    current_remote="$(git -C "$script_dir" remote get-url origin 2>/dev/null)" || {
+        warn "У origin не настроен URL. Обновление отменено."
+        return 1
+    }
+    case "$current_remote" in
+        "$repo_url"|"git@github.com:${repo_owner}/${repo_name}.git") ;;
+        *)
+            warn "origin указывает на другой репозиторий: $current_remote"
+            warn "Ожидается $repo_url. Обновление отменено."
+            return 1
+            ;;
+    esac
 
-    info "Скачиваем обновление..."
-    local tmp_dir; tmp_dir=$(mktemp -d)
-
-    # Скачиваем полный архив репозитория
-    if curl -fsSL "$archive_url" -o "${tmp_dir}/archive.tar.gz" 2>/dev/null; then
-        tar -xzf "${tmp_dir}/archive.tar.gz" -C "$tmp_dir" 2>/dev/null
-        local extracted; extracted=$(find "$tmp_dir" -maxdepth 1 -type d -name "server-manager-*" | head -1)
-        if [ -n "$extracted" ]; then
-            # Обновляем loader
-            cp "${extracted}/server-manager.sh" "$script_path" && chmod +x "$script_path"
-
-            # Синхронизируем все папки из репозитория кроме служебных
-            # Пропускаем: .git, docs (документация не нужна на сервере)
-            # Данные и конфиги пользователя (*.toml, *.env, *.json) не трогаем
-            local updated_dirs=()
-            local dir_name dst_dir src_file rel_path dst_file
-            for src_dir in "${extracted}"/*/; do
-                dir_name=$(basename "$src_dir")
-                # Пропускаем служебные директории
-                case "$dir_name" in
-                    .git|docs) continue ;;
-                esac
-                dst_dir="${script_dir}/${dir_name}"
-                mkdir -p "$dst_dir"
-                # Используем process substitution вместо pipe чтобы избежать subshell
-                # find ... | while создаёт subshell — updated_dirs не обновляется
-                while IFS= read -r src_file; do
-                    rel_path="${src_file#${src_dir}}"
-                    dst_file="${dst_dir}/${rel_path}"
-                    mkdir -p "$(dirname "$dst_file")"
-                    cp "$src_file" "$dst_file"
-                done < <(find "$src_dir" -type f)
-                updated_dirs+=("$dir_name/")
-            done
-
-            [ ${#updated_dirs[@]} -gt 0 ] && ok "Обновлены: ${updated_dirs[*]}"
-
-            # Применяем обновлённые интеграции к установленным сервисам
-            local hy_webhook_src="${script_dir}/integrations/hy-webhook.py"
-            if [ -f "$hy_webhook_src" ] && [ -f "/opt/hy-webhook/hy-webhook.py" ]; then
-                cp "$hy_webhook_src" /opt/hy-webhook/hy-webhook.py
-                systemctl restart hy-webhook 2>/dev/null || true
-                ok "hy-webhook обновлён и перезапущен"
-            fi
-
-            rm -rf "$tmp_dir"
-
-            # Синхронизируем git чтобы версия обновилась
-            if [ -d "${script_dir}/.git" ]; then
-                git -C "$script_dir" fetch origin --quiet 2>/dev/null || true
-                git -C "$script_dir" reset --hard origin/main --quiet 2>/dev/null || true
-            fi
-
-            ok "Скрипт обновлён → $script_path"
-            warn "Перезапустите: bash $script_path"
-            return 0
-        fi
+    if [ -n "$(git -C "$script_dir" status --porcelain 2>/dev/null)" ]; then
+        warn "В рабочем дереве есть локальные изменения или неотслеживаемые файлы."
+        warn "Сохраните их вручную; обновление ничего не перезапишет."
+        return 1
     fi
 
-    rm -rf "$tmp_dir"
-    warn "Не удалось скачать архив. Попробуйте вручную:"
-    info "curl -fsSL $archive_url | tar -xz"
-    return 1
+    if ! confirm "Обновить ${repo_owner}/${repo_name} из ветки $repo_branch?" y; then
+        return 0
+    fi
+
+    info "Получаем изменения из origin/$repo_branch..."
+    if ! git -C "$script_dir" fetch --quiet origin "$repo_branch"; then
+        warn "Не удалось получить origin/$repo_branch"
+        return 1
+    fi
+
+    # Fast-forward only: never discard local commits or force-reset the checkout.
+    if ! git -C "$script_dir" merge --ff-only --quiet FETCH_HEAD; then
+        warn "Локальная история расходится с origin/$repo_branch."
+        warn "Автоматическое обновление отменено; локальные изменения сохранены."
+        return 1
+    fi
+
+    chmod +x "${script_dir}/server-manager.sh"
+    ok "Менеджер обновлён до актуального состояния $repo_branch."
+    warn "Перезапустите: bash ${script_dir}/server-manager.sh"
+    return 0
 }
 
-# ── Переустановка скрипта управления ─────────────────────────────
 panel_reinstall_mgmt() {
     header "Переустановить скрипт управления (rp)"
 

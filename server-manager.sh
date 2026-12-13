@@ -50,6 +50,25 @@ fi
 
 # Если путь скрипта все еще неизвестен — клонируем репозиторий и перезапускаемся из него.
 if [ -z "$SCRIPT_DIR" ]; then
+    # curl | bash bootstrap runs before panel_install_prerequisites(), so
+    # a minimal Debian/Ubuntu image may not have Git yet. Install this
+    # single bootstrap dependency explicitly instead of failing at clone.
+    if ! command -v git >/dev/null 2>&1; then
+        if [ "$(id -u)" -ne 0 ]; then
+            echo "Ошибка: для первичной установки Git запустите bootstrap от root."
+            exit 1
+        fi
+        if ! command -v apt-get >/dev/null 2>&1; then
+            echo "Ошибка: Git отсутствует, а apt-get недоступен. Установите Git вручную."
+            exit 1
+        fi
+        echo "  Git не найден — устанавливаем bootstrap-зависимость..."
+        apt-get update -y -q && apt-get install -y -q git || {
+            echo "Ошибка: не удалось установить Git для первичного запуска."
+            exit 1
+        }
+    fi
+
     if [ "${SM_BOOTSTRAP_REEXEC:-0}" = "1" ]; then
         echo "Ошибка: не удалось определить рабочий каталог server-manager после перезапуска."
         echo "Проверьте: cd /root/server-manager && git status && git branch --show-current"

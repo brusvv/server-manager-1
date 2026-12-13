@@ -12,9 +12,11 @@
 > reading of the code at this commit, not asserted from a `tmp/`
 > document without checking.
 >
-> **Current status**: verified against the current `beta` HEAD, wherever
-> a row's own **Current status** line says so explicitly. Every commit
-> between the code baseline above and the current HEAD is docs-only —
+> **Current status**: this file retains historical findings from `beta`
+> @ `3313560`. Current branch-specific status is explicitly checked
+> against `fix/beta-1-install-update-safety` where stated below; do not
+> treat beta-only violation rows as automatically current on other branches.
+> Every commit between the code baseline above and the current HEAD is docs-only —
 > no `*.sh`/`*.py`/template/code file has changed since `3313560` — so
 > **the code baseline for factual violations stays `3313560`**
 > regardless of how many further docs-only revisions land on top of it;
@@ -45,11 +47,11 @@
 | | |
 |---|---|
 | **Invariant** | stdout carries machine-readable return data only; stderr carries all UI text, diagnostics, warnings, and errors |
-| **Current violation** | `lib/ui/output.sh`: `ok()`, `info()`, `warn()`, `err()`, `step()`, `detail()` all write to stdout via `echo -e`. Only `die()` writes to stderr. `err()` and `die()` are both fatal (`exit 1`) but write to different streams — an internal inconsistency independent of the stdout/stderr question |
-| **Current status** | Still present — re-verified against code-baseline `3313560` (still current — re-read fresh this round) (`ok()`/`info()` re-read directly, both still `echo -e` to stdout) |
-| **Target behaviour** | All of `ok/info/warn/err/step/detail/die` write to stderr. A function's stdout, if any, is exclusively its return value for `$(...)` capture |
-| **Migration implication** | Single-file change (`lib/ui/output.sh`); every one of the 63 repo-wide functions that call these helpers changes only in *sink*, not call signature — see `docs/ARCHITECTURE.md` §7 stage 3 |
-| **Test implication** | Repo-wide grep asserting zero stdout writes from these helpers post-change; the two known command-substitution call sites (`panel_node_register`, `panel_get_token`) specifically re-tested with a mock harness |
+| **Baseline finding** | At beta @ `3313560`, these helpers wrote UI text to stdout. This records the historical baseline only. |
+| **Current status** | Re-verified against `fix/beta-1-install-update-safety` @ `f4d04fe`: `ok/info/warn/die/detail/step` write to stderr in `lib/ui/output.sh`. No current violation in this helper file. |
+| **Target behaviour** | Keep the current stderr behaviour. Return data must be emitted separately and exclusively on stdout. |
+| **Migration implication** | Do not repeat the sink migration. Audit remaining direct `echo/printf` callsites and command-substitution functions separately. |
+| **Test implication** | Contract test: source `lib/ui/output.sh`, invoke each helper, assert stdout is empty and stderr contains the expected message; assert helper exit semantics separately. |
 
 ## 2. Exit codes
 
