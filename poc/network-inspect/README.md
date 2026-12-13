@@ -2,7 +2,7 @@
 
 **Status: experimental research PoC. Not part of the product.**
 
-Current planning-safety contract: [`SAFETY_POLICY.md`](./SAFETY_POLICY.md). The POC remains experimental and is not connected to installer flows.
+Current planning-safety contract: [`SAFETY_POLICY.md`](./SAFETY_POLICY.md). The POC remains experimental and is not connected to installer flows. Desired State bind-address semantics: [`EXPOSURE.md`](./EXPOSURE.md).
 
 - Not sourced by `server-manager.sh`.
 - Not registered in `lib/cli/router.sh`.
