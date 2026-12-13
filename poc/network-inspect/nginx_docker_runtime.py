@@ -84,6 +84,7 @@ def collect_docker_nginx_evidence(
     expected_host_include_path: str,
     expected_runtime_include_path: str,
     expected_root_config_path: str,
+    candidate_include: str,
     runner: Callable[..., Any] = run_command.run,
 ) -> DockerRuntimeResult:
     """Collect inspect / nginx -T / inspect evidence for one full container ID.
@@ -132,5 +133,6 @@ def collect_docker_nginx_evidence(
         expected_host_include_path=expected_host_include_path,
         expected_runtime_include_path=expected_runtime_include_path,
         expected_root_config_path=expected_root_config_path,
+        candidate_include=candidate_include,
     )
     return DockerRuntimeResult(preflight.status, preflight, expected_container_id, preflight.diagnostics)
