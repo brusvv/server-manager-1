@@ -37,3 +37,10 @@ The `nginx -T` output must be captured without truncation. A zero exit code and 
 - No TargetRegistry integration, Compose/installer changes, writes, backups, reloads, or rollback.
 
 This is a read-only evidence aggregation contract, not a deployment adapter or an apply gate.
+
+
+## Candidate collision gate
+
+The preflight now requires a non-empty caller-supplied rendered stream-context candidate. After the existing container, bind-mount, and `nginx -T` topology checks pass, it runs the stream collision inspector against that candidate. The currently loaded managed include is excluded only by its exact runtime source-marker path, so a replacement is not compared against itself; declarations from all other parsed active sources remain eligible for collision checks. Any collision or parser diagnostic makes the result `BLOCKED`. The Docker evidence adapter forwards this candidate unchanged and remains read-only.
+
+This does not expand arbitrary NGINX include graphs or prove full effective-config semantics. A passing result is still only `SAFE_TO_CONSIDER`, not apply authorization.

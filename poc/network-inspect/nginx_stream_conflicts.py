@@ -137,9 +137,25 @@ def _listen_overlaps(left: StreamListen, right: StreamListen) -> bool:
 
 
 def inspect_stream_conflicts(active_nginx_dump: str,
-                             candidate_include: str) -> StreamConflictResult:
-    """Compare active stream symbols with a candidate include; fail closed."""
+                             candidate_include: str,
+                             *,
+                             exclude_source_file: str | None = None) -> StreamConflictResult:
+    """Compare active stream symbols with a candidate include; fail closed.
+
+    When replacing an already-loaded managed include, exclude only declarations
+    attributed to that exact nginx -T source marker. All other active sources
+    remain in the collision set.
+    """
     active, active_errors = _extract(active_nginx_dump, candidate=False)
+    if exclude_source_file is not None:
+        if not isinstance(exclude_source_file, str) or not exclude_source_file.startswith("/"):
+            active_errors.append("excluded source file must be an absolute path")
+        else:
+            active = StreamSymbols(
+                tuple(item for item in active.listens if item.source_file != exclude_source_file),
+                tuple(item for item in active.map_variables if item[1] != exclude_source_file),
+                tuple(item for item in active.upstreams if item[1] != exclude_source_file),
+            )
     candidate, candidate_errors = _extract(candidate_include, candidate=True)
     diagnostics = active_errors + [f"candidate: {item}" for item in candidate_errors]
     conflicts = []
