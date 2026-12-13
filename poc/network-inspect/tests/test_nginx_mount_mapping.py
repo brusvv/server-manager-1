@@ -71,7 +71,7 @@ class TestResolveBindMountMapping(unittest.TestCase):
         ]
         result = resolve_bind_mount_mapping(HOST, RUNTIME, mounts)
         self.assertFalse(result.valid)
-        self.assertTrue(any("shares selected mount destination" in item for item in result.diagnostics))
+        self.assertTrue(any("overlays" in item for item in result.diagnostics))
 
     def test_ancestor_mount_above_selected_mount_does_not_shadow_target(self):
         mounts = [
