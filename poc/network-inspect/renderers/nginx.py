@@ -254,6 +254,20 @@ def _nginx_ident(raw: str) -> str:
     return ident
 
 
+_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_IPV4_LITERAL_RE = re.compile(r"^\\d{1,3}(?:\\.\\d{1,3}){3}$")
+
+
+def _is_valid_sni_hostname(value: Any) -> bool:
+    """Strict ASCII DNS hostname validation for safe nginx map keys."""
+    if not isinstance(value, str) or not value or len(value) > 253 or value.endswith("."):
+        return False
+    if _IPV4_LITERAL_RE.fullmatch(value):
+        return False
+    labels = value.split(".")
+    return all(1 <= len(label) <= 63 and _DNS_LABEL_RE.fullmatch(label) for label in labels)
+
+
 # ─────────────────────────────────────────────────────────────────────
 # Top-level entry point
 # ─────────────────────────────────────────────────────────────────────
@@ -444,7 +458,25 @@ def _render_group(group: dict):
         seen_idents[ident] = sid
         entries.append((ident, address, port))
 
-        sni_values = ((svc.get("routing") or {}).get("match") or {}).get("sni")
+        routing = svc.get("routing")
+        match = routing.get("match") if _is_mapping(routing) else None
+        match = match if _is_mapping(match) else {}
+        sni_values = match.get("sni")
+        if sni_values is None:
+            sni_values = []
+        if not isinstance(sni_values, list):
+            _err(diags, "invalid_sni_hostname", sid, "$.routing.match.sni",
+                 "SNI match values must be a list of DNS hostnames")
+            continue
+        invalid_sni = False
+        for hostname_index, hostname in enumerate(sni_values):
+            if not _is_valid_sni_hostname(hostname):
+                _err(diags, "invalid_sni_hostname", sid,
+                     f"$.routing.match.sni[{hostname_index}]",
+                     f"{hostname!r} is not a valid DNS hostname for TLS SNI")
+                invalid_sni = True
+        if invalid_sni:
+            continue
         if sni_values:
             for hostname in sni_values:
                 map_lines.append((hostname, ident))
