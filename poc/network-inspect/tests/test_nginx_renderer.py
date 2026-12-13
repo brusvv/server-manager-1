@@ -35,6 +35,15 @@ def _svc_entry(service_id, ip="203.0.113.10", port=443, sni=None, backend_port=8
     )
 
 
+def _ngroup(service_ids, ip="203.0.113.10", port=443):
+    services = [
+        _svc_entry(sid, ip=ip, port=port, sni=[f"{sid}.example.com"],
+                   backend_port=8443 + index)
+        for index, sid in enumerate(service_ids)
+    ]
+    return plan_ir.build_group("SHARED_TCP_SNI", "nginx", services)
+
+
 class TestHappyPath(unittest.TestCase):
     def test_minimal_shared_tcp_sni_group(self):
         doc = _doc(
@@ -48,7 +57,7 @@ class TestHappyPath(unittest.TestCase):
         rr = nginx_renderer.render(result["plan_ir"])
         self.assertTrue(rr.valid, rr.diagnostics)
         self.assertEqual(len(rr.artifacts), 1)
-        self.assertEqual(rr.artifacts[0].target_kind, "nginx_stream_server_block")
+        self.assertEqual(rr.artifacts[0].target_kind, "nginx_stream")
 
     def test_multiple_services_share_one_listener(self):
         plan = plan_ir.assemble([plan_ir.build_group("SHARED_TCP_SNI", "nginx", [
@@ -364,7 +373,7 @@ class TestScopeContract(unittest.TestCase):
         rr = nginx_renderer.render(plan)
         self.assertTrue(rr.valid)
         self.assertEqual(len(rr.artifacts), 1)
-        self.assertEqual(rr.artifacts[0].target_name, nginx_group["group_id"])
+        self.assertEqual(rr.artifacts[0].target_name, "stream")
         self.assertEqual(rr.diagnostics, [])
         # the caddy group's own identifiers must never leak into the
         # rendered nginx artifact or any diagnostic - proof this
@@ -387,16 +396,21 @@ class TestScopeContract(unittest.TestCase):
         plan = plan_ir.assemble([good_group, broken_group])
 
         rr = nginx_renderer.render(plan)
-        rendered_group_ids = {a.target_name for a in rr.artifacts}
+        self.assertEqual(len(rr.artifacts), 1)
+        self.assertEqual(rr.artifacts[0].target_name, "stream")
+        rendered_content = rr.artifacts[0].content
         diagnosed_group_ids = {d.resource_id for d in rr.diagnostics}
-        self.assertIn(good_group["group_id"], rendered_group_ids)
+        self.assertIn("upstream a ", rendered_content)
+        self.assertIn("upstream b ", rendered_content)
         self.assertIn(broken_group["group_id"], diagnosed_group_ids)
-        # every nginx-owned group_id is accounted for somewhere
-        for g in (good_group, broken_group):
-            self.assertTrue(
-                g["group_id"] in rendered_group_ids or g["group_id"] in diagnosed_group_ids,
-                f"group {g['group_id']!r} vanished silently",
-            )
+        # Every nginx-owned service is represented in the aggregate
+        # artifact or its group has an explicit diagnostic.
+        for group in (good_group, broken_group):
+            if group is good_group:
+                for service in group["services"]:
+                    self.assertIn(f"upstream {service['service_id']} ", rendered_content)
+            else:
+                self.assertIn(group["group_id"], diagnosed_group_ids)
 
 
 if __name__ == "__main__":
