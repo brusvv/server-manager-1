@@ -2,8 +2,6 @@ name: network-inspect POC
 
 on:
   push:
-    branches:
-      - "poc/network-inspect-*"
     paths:
       - "poc/network-inspect/**"
       - ".github/workflows/network-inspect-poc.yml"
