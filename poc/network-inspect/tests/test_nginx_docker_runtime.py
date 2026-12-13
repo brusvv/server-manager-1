@@ -11,6 +11,7 @@ CONTAINER = "a" * 64
 HOST = "/srv/server-manager/stream.conf"
 RUNTIME = "/etc/nginx/server-manager/stream.conf"
 ROOT = "/etc/nginx/nginx.conf"
+CANDIDATE = "server { listen 127.0.0.1:443; }"
 STARTED = "2026-12-14T00:00:00.000000000Z"
 
 def _record(**overrides):
@@ -31,7 +32,7 @@ def _dump():
         f"  include {RUNTIME};\n"
         "}\n"
         f"# configuration file {RUNTIME}:\n"
-        "# managed stream fragment\n"
+        "server { listen 127.0.0.1:443; }\n"
     )
 
 class FakeRunner:
@@ -57,6 +58,7 @@ def _run(results):
         expected_host_include_path=HOST,
         expected_runtime_include_path=RUNTIME,
         expected_root_config_path=ROOT,
+        candidate_include=CANDIDATE,
         runner=runner,
     )
     return result, runner
@@ -79,6 +81,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
             expected_host_include_path=HOST,
             expected_runtime_include_path=RUNTIME,
             expected_root_config_path=ROOT,
+            candidate_include=CANDIDATE,
             runner=runner,
         )
         self.assertEqual(result.status, BLOCKED)
@@ -162,6 +165,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
         result, runner = _run([_ok(_record()), _ok(_dump()), _ok(_record())])
         self.assertTrue(result.preflight.nginx_inspection.valid)
         self.assertEqual(result.preflight.mapping.runtime_path, RUNTIME)
+        self.assertTrue(result.preflight.conflict_inspection.valid)
 
 if __name__ == "__main__":
     unittest.main()
