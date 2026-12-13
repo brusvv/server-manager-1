@@ -774,15 +774,13 @@ class TestExposureResolution(unittest.TestCase):
         self.assertEqual(svc["listener"]["ip"], "203.0.113.10")
 
     def test_private_exposure_uses_rfc1918_interface_address(self):
-        inv = _inventory(overrides={
-            "interfaces": {"available": True, "interfaces": [
+        inv = _inventory(interfaces={"available": True, "interfaces": [
                 {"name": "eth1", "addresses": [
                     {"family": "inet", "address": "192.168.10.5"},
                     {"family": "inet", "address": "169.254.1.2"},
                     {"family": "inet6", "address": "fd00::1"},
                 ]}
-            ]}
-        })
+            ]})
         doc = _doc(_svc("private", exposure="private", ip_selection="any_private"))
         _assert_valid_ds(doc)
         result = planner.plan(inv, _registry(), doc)
@@ -800,7 +798,7 @@ class TestExposureResolution(unittest.TestCase):
         self.assertIn("no eligible IPv4 bind address", result["failure_reason"])
 
     def test_private_exposure_requires_available_interface_inventory(self):
-        inv = _inventory(overrides={"interfaces": {"available": False, "reason": "ip_failed", "interfaces": []}})
+        inv = _inventory(interfaces={"available": False, "reason": "ip_failed", "interfaces": []})
         doc = _doc(_svc("private", exposure="private", ip_selection="any_private"))
         _assert_valid_ds(doc)
         result = planner.plan(inv, _registry(), doc)
@@ -821,9 +819,9 @@ class TestExposureResolution(unittest.TestCase):
             _svc("b", port_value=8443, exposure="private", ip_selection="same_as_service", same_as="a"),
         )
         _assert_valid_ds(doc)
-        inv = _inventory(overrides={"interfaces": {"available": True, "interfaces": [
+        inv = _inventory(interfaces={"available": True, "interfaces": [
             {"name": "eth1", "addresses": [{"family": "inet", "address": "10.10.0.2"}]}
-        ]}})
+        ]})
         result = planner.plan(inv, _registry(), doc)
         self.assertEqual(result["outcome"], "planned")
         ips = {svc["listener"]["ip"] for group in result["plan_ir"]["groups"] for svc in group["services"]}
