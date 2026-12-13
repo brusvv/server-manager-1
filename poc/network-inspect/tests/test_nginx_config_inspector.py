@@ -82,13 +82,13 @@ class TestNginxDumpInspector(unittest.TestCase):
 
     def test_braces_and_semicolons_inside_quotes_are_not_syntax(self):
         body = (
-            'map $ssl_preread_server_name $backend {\n'
-            '  default "text; with } brace";\n'
-            f'  include "{INCLUDE}";\n'
-            '}\n'
+            'map $ssl_preread_server_name $backend {\\n'
+            '  default "text; with } brace";\\n'
+            '}\\n'
+            f'include "{INCLUDE}";\\n'
         )
-        # The include directive itself is parsed, but a quoted path is an
-        # exact argument after lexical unquoting and is still in stream scope.
+        # Braces and semicolons inside quoted map values are not structural;
+        # the exact include remains directly in the stream context.
         result = inspect_nginx_dump(_dump(body), INCLUDE)
         self.assertTrue(result.valid, result.diagnostics)
 
