@@ -13,6 +13,7 @@ HOST = "/srv/server-manager/stream.conf"
 RUNTIME = "/etc/nginx/server-manager/stream.conf"
 ROOT = "/etc/nginx/nginx.conf"
 CONTAINER = "0123456789abcdef"
+CANDIDATE = "server { listen 127.0.0.1:443; }"
 
 
 def _mounts():
@@ -32,7 +33,7 @@ def _dump(root=ROOT, include=RUNTIME):
         f"  include {include};\n"
         "}\n"
         f"# configuration file {include}:\n"
-        "# managed stream fragment\n"
+        "server { listen 127.0.0.1:443; }\n"
     )
 
 
@@ -46,6 +47,7 @@ def _inspect(**overrides):
         "expected_host_include_path": HOST,
         "expected_runtime_include_path": RUNTIME,
         "expected_root_config_path": ROOT,
+        "candidate_include": CANDIDATE,
     }
     args.update(overrides)
     return inspect_runtime_preflight(**args)
@@ -60,6 +62,30 @@ class TestRuntimePreflight(unittest.TestCase):
         self.assertIsNotNone(result.mapping)
         self.assertIsNotNone(result.nginx_inspection)
         self.assertEqual(result.diagnostics, ())
+
+    def test_existing_managed_listener_does_not_collide_with_replacement(self):
+        result = _inspect()
+        self.assertEqual(result.status, SAFE_TO_CONSIDER)
+        self.assertIsNotNone(result.conflict_inspection)
+        self.assertTrue(result.conflict_inspection.valid)
+
+    def test_listener_from_another_active_source_blocks(self):
+        dump = _dump().replace(
+            "events {}\\n",
+            "events {}\\n# configuration file /etc/nginx/other-stream.conf:\\n"
+            "stream { server { listen 203.0.113.10:8443; } }\\n"
+        )
+        result = _inspect(
+            nginx_test_stdout=dump,
+            candidate_include="server { listen 203.0.113.10:8443; }",
+        )
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("listen collision" in x for x in result.diagnostics))
+
+    def test_missing_candidate_blocks(self):
+        result = _inspect(candidate_include="")
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("candidate include" in x for x in result.diagnostics))
 
     def test_missing_actual_container_id_blocks(self):
         result = _inspect(actual_container_id="")
