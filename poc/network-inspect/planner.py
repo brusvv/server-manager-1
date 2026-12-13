@@ -1062,7 +1062,8 @@ def _resolve_all_ips(selected: list, effective_ds: dict, inventory: dict):
             if not choices:
                 return None, (
                     f"exposure {exposure!r} has no distinct IPv4 address available for "
-                    f"component {root!r}; conflicting addresses: {sorted(blocked)!r}"
+                    f"component {root!r} under separate_from_service constraints; "
+                    f"conflicting addresses: {sorted(blocked)!r}"
                 )
             chosen = choices[0]
         resolved_by_component[root] = chosen
