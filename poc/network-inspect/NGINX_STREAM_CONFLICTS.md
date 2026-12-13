@@ -23,7 +23,7 @@ Malformed listen endpoints, unbalanced blocks, malformed map/upstream declaratio
 - It does not prove that the dump is complete, fresh, or belongs to the traffic-serving master process.
 - It is wired into the read-only runtime preflight. The caller must supply the rendered candidate include; a missing/empty candidate blocks `SAFE_TO_CONSIDER`.
 - When replacing the currently loaded managed include, declarations attributed to the exact expected runtime include source marker are excluded from the active-symbol set to avoid self-collision. No other source is excluded.
-- The active-dump parser remains lexical and does not expand arbitrary nested/glob/variable includes or infer their inherited context. Therefore this gate only checks symbols it can positively attribute from the supplied dump; it is not a complete include-graph collision proof. This PR adds the pure inspector and its tests only.
+- The active-dump parser remains lexical and does not expand arbitrary nested/glob/variable includes or infer their inherited context. Therefore this gate only checks symbols it can positively attribute from the supplied dump; it is not a complete include-graph collision proof. The inspector remains a narrow read-only analysis component; the runtime adapter forwards caller-supplied candidate text.
 - It performs no writes, backups, reloads, rollback, installer/Compose integration, or apply authorization.
 
 A passing result means only that this narrow parser found no collisions in the supplied text. It is not a deployment approval.
