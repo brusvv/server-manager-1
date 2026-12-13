@@ -255,7 +255,7 @@ def _nginx_ident(raw: str) -> str:
 
 
 _DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-_IPV4_LITERAL_RE = re.compile(r"^\\d{1,3}(?:\\.\\d{1,3}){3}$")
+_IPV4_LITERAL_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
 
 def _is_valid_sni_hostname(value: Any) -> bool:
