@@ -22,7 +22,9 @@ panel_install_prerequisites() {
         PKGS+=(certbot python3-certbot-dns-cloudflare)
         [ "$cert_method" = "3" ] && PKGS+=(python3-pip)
     fi
-    MISSING=(); for p in "${PKGS[@]}"; do dpkg -l "$p" &>/dev/null || MISSING+=("$p"); done
+    # dpkg -l may return success for an unknown package pattern; dpkg -s
+    # is the reliable installed-state check for each exact package name.
+    MISSING=(); for p in "${PKGS[@]}"; do dpkg -s "$p" &>/dev/null || MISSING+=("$p"); done
     [ ${#MISSING[@]} -gt 0 ] && apt-get -o DPkg::Lock::Timeout=300 install -y -q "${MISSING[@]}"
     if [ "$web_server" = "1" ] && [ "$cert_method" = "3" ]; then
         certbot plugins 2>/dev/null | grep -q "dns-gcore" || \
