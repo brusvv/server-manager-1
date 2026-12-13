@@ -150,6 +150,12 @@ def inspect_stream_conflicts(active_nginx_dump: str,
                     f"listen collision: candidate {new.address}:{new.port}/{new.transport} "
                     f"(line {new.line}) overlaps active {old.address}:{old.port}/{old.transport} "
                     f"({old.source_file or 'unknown source'}:{old.line})")
+    for index, left in enumerate(candidate.listens):
+        for right in candidate.listens[index + 1:]:
+            if _listen_overlaps(left, right):
+                conflicts.append(
+                    f"duplicate candidate listen: {left.address}:{left.port}/{left.transport} "
+                    f"at line {left.line} overlaps another candidate listener at line {right.line}")
     active_maps = {name: (source, line) for name, source, line in active.map_variables}
     for name, _source, line in candidate.map_variables:
         if name in active_maps:
