@@ -924,5 +924,74 @@ class TestBackendEndpoint(unittest.TestCase):
         self.assertTrue(any(r["rejection_class"] == "unsatisfiable_placement" for r in result["rejected_alternatives"]))
 
 
+class TestSafetyPolicyEnforcement(unittest.TestCase):
+    def _shared_doc(self):
+        doc = _doc(
+            _svc("a", sharing="required",
+                 tls={"mode": "passthrough", "sni_values": ["a.example.com"]},
+                 backend_hint={"loopback_port": 8443}),
+            _svc("b", sharing="required", ip_selection="same_as_service", same_as="a",
+                 tls={"mode": "passthrough", "sni_values": ["b.example.com"]},
+                 backend_hint={"loopback_port": 8444}),
+        )
+        _assert_valid_ds(doc)
+        return doc
+
+    def test_invalid_empty_policy_stops_before_planning(self):
+        result = planner.plan(_inventory(), _registry(nginx=_NGINX_TCP_FULL),
+                              _doc(_svc("a")), safety_policy={})
+        self.assertEqual(result["outcome"], "stopped")
+        self.assertIsNone(result["plan_ir"])
+        self.assertIn("invalid safety policy", result["failure_reason"])
+
+    def test_unknown_policy_action_stops_before_planning(self):
+        policy = copy.deepcopy(planner.DEFAULT_SAFETY_POLICY)
+        policy["rules"]["stop_on_unknown_owner"] = "skip"
+        result = planner.plan(_inventory(), _registry(), _doc(_svc("a")), safety_policy=policy)
+        self.assertEqual(result["outcome"], "stopped")
+        self.assertIn("stop_on_unknown_owner", result["failure_reason"])
+
+    def test_unmanaged_existing_listener_is_never_planned_for_replacement(self):
+        inv = _inventory(listeners=[
+            _listener("tcp", 443, owner={"kind": "process", "comm": "apache"})
+        ])
+        result = planner.plan(inv, _registry(nginx=_NGINX_TCP_FULL), self._shared_doc())
+        self.assertEqual(result["outcome"], "unsatisfiable")
+        self.assertTrue(any(
+            row["rejection_class"] == "safety_policy_exclude"
+            and "cannot prove" in row["reason"]
+            for row in result["rejected_alternatives"]
+        ))
+
+    def test_existing_matching_mechanism_can_be_reused(self):
+        inv = _inventory(listeners=[
+            _listener("tcp", 443, owner={"kind": "process", "comm": "nginx"})
+        ])
+        result = planner.plan(inv, _registry(nginx=_NGINX_TCP_FULL), self._shared_doc())
+        self.assertEqual(result["outcome"], "planned")
+        self.assertEqual(
+            {svc["action"] for svc in result["plan_ir"]["groups"][0]["services"]},
+            {"reuse"},
+        )
+
+    def test_firewall_unknown_is_excluded_by_default(self):
+        inv = _inventory(firewall="none-detected")
+        result = planner.plan(inv, _registry(), _doc(_svc("a")))
+        self.assertEqual(result["outcome"], "unsatisfiable")
+        self.assertTrue(any(
+            row["rejection_class"] == "safety_policy_exclude"
+            and "firewall" in row["reason"]
+            for row in result["rejected_alternatives"]
+        ))
+
+    def test_firewall_opt_out_is_explicitly_recorded_as_warning(self):
+        inv = _inventory(firewall="none-detected")
+        policy = copy.deepcopy(planner.DEFAULT_SAFETY_POLICY)
+        policy["rules"]["firewall_authority_unknown_no_mutation"] = "allow"
+        result = planner.plan(inv, _registry(), _doc(_svc("a")), safety_policy=policy)
+        self.assertEqual(result["outcome"], "planned")
+        self.assertTrue(any("firewall authority unknown" in w for w in result["plan_ir"]["warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main()
