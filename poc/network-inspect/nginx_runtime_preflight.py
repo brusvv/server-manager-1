@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from nginx_config_inspector import NginxDumpInspection, inspect_nginx_dump
 from nginx_mount_mapping import BindMountMapping, resolve_bind_mount_mapping
+from nginx_stream_conflicts import StreamConflictResult, inspect_stream_conflicts
 
 
 SAFE_TO_CONSIDER = "SAFE_TO_CONSIDER"
@@ -25,6 +26,7 @@ class RuntimePreflightResult:
     container_id: str | None
     mapping: BindMountMapping | None
     nginx_inspection: NginxDumpInspection | None
+    conflict_inspection: StreamConflictResult | None
     diagnostics: tuple[str, ...]
 
     @property
@@ -54,6 +56,7 @@ def inspect_runtime_preflight(
     expected_host_include_path: str,
     expected_runtime_include_path: str,
     expected_root_config_path: str,
+    candidate_include: str,
 ) -> RuntimePreflightResult:
     """Combine caller-supplied Docker and nginx -T evidence.
 
@@ -68,6 +71,10 @@ def inspect_runtime_preflight(
     """
     diagnostics: list[str] = []
     container_id: str | None = None
+    conflict_inspection: StreamConflictResult | None = None
+
+    if not isinstance(candidate_include, str) or not candidate_include.strip():
+        diagnostics.append("candidate include: non-empty rendered stream include is required")
 
     if not isinstance(actual_container_id, str) or not actual_container_id.strip():
         diagnostics.append("container identity: actual container ID is missing")
@@ -111,10 +118,26 @@ def inspect_runtime_preflight(
                 f"not expected root config {expected_root_config_path!r}"
             )
 
+        if isinstance(candidate_include, str) and candidate_include.strip() and inspection.valid:
+            conflict_inspection = inspect_stream_conflicts(
+                nginx_test_stdout,
+                candidate_include,
+                exclude_source_file=expected_runtime_include_path,
+            )
+            if not conflict_inspection.valid:
+                diagnostics.extend(
+                    f"stream collision inspection: {item}"
+                    for item in conflict_inspection.diagnostics
+                )
+                diagnostics.extend(
+                    f"stream collision: {item}"
+                    for item in conflict_inspection.conflicts
+                )
+
     if diagnostics:
         return RuntimePreflightResult(
-            BLOCKED, container_id, mapping_result.mapping, inspection, tuple(diagnostics)
+            BLOCKED, container_id, mapping_result.mapping, inspection, conflict_inspection, tuple(diagnostics)
         )
     return RuntimePreflightResult(
-        SAFE_TO_CONSIDER, container_id, mapping_result.mapping, inspection, ()
+        SAFE_TO_CONSIDER, container_id, mapping_result.mapping, inspection, conflict_inspection, ()
     )
