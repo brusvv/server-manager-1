@@ -68,7 +68,7 @@ class TestNginxStreamConflicts(unittest.TestCase):
 
     def test_symbols_in_http_context_are_not_stream_collisions(self):
         other = ("http {\n"
-                 "  map $host $backend_shared { default old; }\n"
+                 "  map $host $http_route { default old; }\n"
                  "  upstream app_backend { server 127.0.0.1:8000; }\n"
                  "  server { listen 203.0.113.10:443; }\n"
                  "}\n")
