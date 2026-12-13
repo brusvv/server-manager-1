@@ -78,7 +78,7 @@ def _extract(text: str, *, candidate: bool) -> tuple[StreamSymbols, list[str]]:
                 diagnostics.append(f"line {token.line}: nested stream block is unsupported")
             if name == "server" and tuple(stack) == ("stream",):
                 server_blocks += 1
-            if name == "map" and tuple(stack) in (("stream",), ("http",)):
+            if name == "map" and tuple(stack) == ("stream",):
                 if len(args) != 2 or not args[1].value.startswith("$") or len(args[1].value) < 2:
                     diagnostics.append(f"line {pending[0].line}: malformed stream map declaration")
                 else:
