@@ -63,8 +63,8 @@ def inspect_runtime_preflight(
     The caller must obtain a fresh inspect record and run `nginx -T` against
     the same intended container. This pure function checks only the supplied
     values: exact container-ID match, explicit bind path mapping, successful
-    non-empty command output, strict dump topology, and the declaring source
-    file of the include directive.
+    non-empty command output, strict dump topology, the declaring source file
+    of the include directive, and candidate-vs-active stream collision checks.
 
     SAFE_TO_CONSIDER means only that these limited checks passed. It does not
     authorize writes, backups, reloads, or rollback.
