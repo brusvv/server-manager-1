@@ -57,7 +57,7 @@ class TestNginxStreamConflicts(unittest.TestCase):
     def test_duplicate_candidate_listeners_are_rejected(self):
         result = inspect_stream_conflicts(
             _active(""),
-            "server { listen 203.0.113.10:443; }\\n"
+            "server { listen 203.0.113.10:443; }\n"
             "server { listen 203.0.113.10:443; }")
         self.assertFalse(result.valid)
         self.assertTrue(any("duplicate candidate listen" in item for item in result.conflicts))
