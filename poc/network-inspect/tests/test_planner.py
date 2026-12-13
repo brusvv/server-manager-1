@@ -286,7 +286,10 @@ class TestPortsAndIps(unittest.TestCase):
                  backend_hint={"loopback_port": 8002}),
         )
         _assert_valid_ds(doc)
-        result = planner.plan(_inventory(), _registry(nginx=_NGINX_TCP_FULL), doc)
+        result = planner.plan(
+            _inventory(public_ipv4_addresses=[{"interface": "eth0", "address": "203.0.113.99"}]),
+            _registry(nginx=_NGINX_TCP_FULL), doc
+        )
         self.assertEqual(result["outcome"], "planned")
         group = result["plan_ir"]["groups"][0]
         ips = {s["listener"]["ip"] for s in group["services"]}
