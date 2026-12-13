@@ -238,6 +238,41 @@ explicitly warns against.
 `lib/core/logging.sh` can be added then, with concrete content. Until
 then, `lib/ui/output.sh` is where diagnostic output lives, full stop.
 
+
+### 2.7 — CLI, TUI and action dispatch
+
+**DECISION**: interactive menus, non-interactive CLI commands and internal
+workflow calls are entry adapters over one allow-listed Action Registry.
+They must dispatch the same stable action ID and must not implement parallel
+copies of an operation.
+
+- Domain menus remain domain-owned; no separate `lib/ui/` menu tree.
+- `lib/cli/` is the non-interactive command surface. `lib/panel/cli.sh`
+  remains an interactive install-input collector and is not the top-level
+  router.
+- Menu entries are navigation nodes or action nodes. Menu numbers/labels are
+  presentation only; stable action IDs and CLI command names are contracts.
+- Domain actions never prompt or depend on `/dev/tty`. TTY, argv and JSON
+  input providers produce the same validated input object.
+- stdout is result data only; stderr is UI/diagnostics/progress. JSON stdout is
+  never mixed with banners or progress.
+- Reusable actions return status/results; process entrypoints map failures to
+  exit codes. Reusable actions do not call fatal `exit` helpers.
+- Install/update/migration/reinstall/remove follow
+  Inspect → Collect → Validate → Plan → Confirm → Revalidate → Journal →
+  Apply → Verify → Result. `--yes` cannot bypass hard safety checks.
+- Status screens use read-only inspection snapshots. Discovery never proves
+  ownership; destructive actions require ownership proof or explicit adoption.
+
+**WHY**: the current branch has a transitional router, direct function calls
+from menus, embedded pause prompts and blanket `|| true` patterns. A common
+action seam avoids repeating the menu/CLI audit when features move between
+entrypoints and makes automation possible without imitating a terminal.
+
+**CONSEQUENCES**: the full binding contract and implementation gates live in
+`docs/CLI_TUI_ACTION_ARCHITECTURE.md`. This is a decided target, not a claim
+that the dispatcher, registry or menu runtime already exist.
+
 ### 2.5 — `lib/system/network.sh` does not absorb `panel_api()`
 
 **DECISION**: `lib/common/network.sh`'s `panel_api()` moves to
