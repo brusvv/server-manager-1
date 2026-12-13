@@ -88,10 +88,10 @@ class TestNginxStreamConflicts(unittest.TestCase):
 
     def test_replacement_excludes_only_exact_managed_source(self):
         active = (
-            f"# configuration file {ROOT}:\\n"
-            "stream { server { listen 203.0.113.10:443; } }\\n"
-            "# configuration file /etc/nginx/server-manager/stream.conf:\\n"
-            "stream { server { listen 127.0.0.1:443; } }\\n"
+            f"# configuration file {ROOT}:\n"
+            "stream { server { listen 203.0.113.10:443; } }\n"
+            "# configuration file /etc/nginx/server-manager/stream.conf:\n"
+            "stream { server { listen 127.0.0.1:443; } }\n"
         )
         result = inspect_stream_conflicts(
             active,
