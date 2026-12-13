@@ -60,20 +60,31 @@ def resolve_bind_mount_mapping(
     if not isinstance(mounts, (list, tuple)):
         return MountMappingResult(False, None, ("mounts must be a list or tuple",))
 
-    matches: list[BindMountMapping] = []
+    matches: list[tuple[int, BindMountMapping]] = []
     malformed: list[str] = []
+    normalized_destinations: list[tuple[int, str, str]] = []
     for index, item in enumerate(mounts):
         if not isinstance(item, dict):
             malformed.append(f"mount[{index}] is not an object")
             continue
-        if item.get("Type") != "bind":
+        mount_type = item.get("Type")
+        if not isinstance(mount_type, str) or not mount_type:
+            malformed.append(f"mount[{index}].Type must be a non-empty string")
             continue
-        source, source_error = _canonical_absolute_path(item.get("Source"), f"mount[{index}].Source")
         destination, destination_error = _canonical_absolute_path(
             item.get("Destination"), f"mount[{index}].Destination"
         )
-        if source_error or destination_error:
-            malformed.append(source_error or destination_error or f"mount[{index}] has invalid paths")
+        if destination_error:
+            malformed.append(destination_error)
+            continue
+        normalized_destinations.append((index, mount_type, destination))
+        if mount_type != "bind":
+            continue
+        source, source_error = _canonical_absolute_path(
+            item.get("Source"), f"mount[{index}].Source"
+        )
+        if source_error:
+            malformed.append(source_error)
             continue
 
         try:
@@ -90,15 +101,14 @@ def resolve_bind_mount_mapping(
         if not isinstance(read_write, bool):
             malformed.append(f"mount[{index}].RW must be a boolean")
             continue
-        matches.append(BindMountMapping(
+        matches.append((index, BindMountMapping(
             host_path=host,
             runtime_path=runtime,
             mount_source=source,
             mount_destination=destination,
             relative_path=relative,
             read_write=read_write,
-        ))
-
+        )))
     if malformed:
         return MountMappingResult(False, None, tuple(malformed))
     if not matches:
@@ -111,4 +121,39 @@ def resolve_bind_mount_mapping(
             False, None,
             (f"{len(matches)} Docker bind mounts map the requested paths; refusing ambiguous mapping",),
         )
-    return MountMappingResult(True, matches[0], ())
+
+    selected_index, selected = matches[0]
+    shadowing: list[str] = []
+    for index, mount_type, destination in normalized_destinations:
+        if index == selected_index:
+            continue
+        # A mount nested below the selected mount destination but at or
+        # above the target path overlays the selected bind mount at the
+        # include's effective runtime path. An ancestor above the selected
+        # destination does not shadow it: the selected nested mount wins.
+        try:
+            target_is_within_destination = posixpath.commonpath((runtime, destination)) == destination
+            destination_is_within_selected = (
+                posixpath.commonpath((destination, selected.mount_destination))
+                == selected.mount_destination
+            )
+        except ValueError:
+            continue
+        if (
+            target_is_within_destination
+            and destination_is_within_selected
+            and destination != selected.mount_destination
+        ):
+            shadowing.append(
+                f"mount[{index}] ({mount_type}) at {destination!r} overlays "
+                f"the selected bind mount before target {runtime!r}"
+            )
+        elif destination == selected.mount_destination:
+            shadowing.append(
+                f"mount[{index}] ({mount_type}) shares selected mount destination "
+                f"{destination!r}; refusing ambiguous effective path"
+            )
+    if shadowing:
+        return MountMappingResult(False, None, tuple(shadowing))
+
+    return MountMappingResult(True, selected, ())
