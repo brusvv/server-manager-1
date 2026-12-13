@@ -345,9 +345,14 @@ def _ip_matches_exposure(address, exposure: Any) -> bool:
         ))
     if exposure == "public":
         return not (
-            address.is_private or address.is_loopback or address.is_link_local
-            or address.is_unspecified or address.is_multicast or address.is_reserved
-        ) or address in ipaddress.ip_network("203.0.113.0/24")
+            address.is_loopback or address.is_link_local
+            or address.is_unspecified or address.is_multicast
+            or any(address in network for network in (
+                ipaddress.ip_network("10.0.0.0/8"),
+                ipaddress.ip_network("172.16.0.0/12"),
+                ipaddress.ip_network("192.168.0.0/16"),
+            ))
+        )
     return False
 
 
@@ -601,6 +606,8 @@ def _validate_cross_service_sharing(errors: list[ValidationError], services: lis
                 continue
             other_port = other.get("port") or {}
             if other.get("transport") != svc.get("transport"):
+                continue
+            if other.get("exposure") != svc.get("exposure"):
                 continue
             if other_port.get("sharing") == "forbidden":
                 continue
