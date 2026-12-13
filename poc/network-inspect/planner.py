@@ -113,6 +113,7 @@ import itertools
 from typing import Any, Optional
 
 import plan_ir
+import safety_policy as safety_policy_schema
 
 SUPPORTED_INVENTORY_SCHEMA = "poc-2"
 SUPPORTED_CAPABILITY_SCHEMA = "capabilities-1"
@@ -329,23 +330,13 @@ def _eligible_mechanisms(capability_registry: dict, dimensions: list):
 # condition-interpreter/DSL — see module docstring's framing).
 # ─────────────────────────────────────────────────────────────────────
 
-DEFAULT_SAFETY_POLICY = {
-    "schema_version": "safety-policy-1",
-    "allow_remove": False,
-    "rules": {
-        "stop_on_unknown_owner": "stop",
-        "unresolved_capability_not_assumed_available": "exclude_from_plan",
-        "unsupported_capability_never_substituted": "exclude_from_plan",
-        "migration_unsafe_requires_explicit_optin": "exclude_from_plan",
-        "obfuscation_blocks_quic_sni_shared": "exclude_from_plan",
-        "unmanaged_ingress_never_mutated": "exclude_from_plan",
-        "firewall_authority_unknown_no_mutation": "exclude_from_plan",
-    },
-}
+DEFAULT_SAFETY_POLICY = safety_policy_schema.DEFAULT_SAFETY_POLICY
 
 
 def _rule_action(safety_policy: dict, rule_id: str):
-    return (safety_policy or {}).get("rules", {}).get(rule_id)
+    # The policy has already passed the strict schema validator at the
+    # Planner boundary. No missing/unknown action is interpreted here.
+    return safety_policy["rules"][rule_id]
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -796,6 +787,45 @@ def _candidate_passes_gates(c: dict, inventory: dict, capability_registry: dict,
                     "permanence": "conditional",
                 }
 
+    # Existing listener safety. Inventory cannot prove that a
+    # different existing ingress is managed by this POC or safe to
+    # replace. Therefore any candidate that would classify an existing
+    # listener as CHANGE is excluded. This is intentionally conservative:
+    # "known process" is not equivalent to "owned by this configurator".
+    if _rule_action(safety_policy, "unmanaged_ingress_never_mutated") == "exclude_from_plan":
+        for svc in services:
+            port = svc.get("port") or {}
+            selection = port.get("selection")
+            resolved_port = (
+                port.get("value")
+                if selection in ("specific", "preferred")
+                else _allocate_port(svc, c)
+            )
+            existing = _find_listener(inventory, svc.get("transport"), resolved_port)
+            if existing is None:
+                continue
+            action, _, _ = _classify_existing(
+                inventory, svc, c["mechanism"], len(services) > 1
+            )
+            if action == "change":
+                return False, {
+                    "rejection_class": "safety_policy_exclude",
+                    "reason": f"{svc['id']!r} would replace an existing listener on "
+                              f"{svc.get('transport')}:{resolved_port}, but Inventory cannot "
+                              f"prove that the current ingress is managed and safe to replace",
+                    "relevant_fact": {
+                        "source": "inventory",
+                        "path": "listeners[]",
+                        "value": {
+                            "proto": existing.get("proto"),
+                            "bind_address": existing.get("bind_address"),
+                            "bind_port": existing.get("bind_port"),
+                            "owner": existing.get("owner"),
+                        },
+                    },
+                    "permanence": "conditional",
+                }
+
     # Firewall authority unknown — only matters for a candidate that
     # would need a NEW port opened beyond what's already bound.
     if _rule_action(safety_policy, "firewall_authority_unknown_no_mutation") == "exclude_from_plan":
@@ -987,6 +1017,10 @@ def _resolve_all_ips(selected: list, effective_ds: dict, inventory: dict):
 def _build_plan_ir(selected: list, effective_ds: dict, inventory: dict, safety_policy: dict, ip_by_candidate_id: dict):
     groups = []
     warnings = []
+    if safety_policy["rules"]["stop_on_unknown_owner"] == "allow":
+        warnings.append("Safety Policy opt-out: stop_on_unknown_owner is disabled")
+    if safety_policy["rules"]["firewall_authority_unknown_no_mutation"] == "allow":
+        warnings.append("Safety Policy opt-out: firewall authority unknown may be planned")
 
     for c in sorted(selected, key=lambda c: c["candidate_id"]):
         services_ir = []
@@ -1070,7 +1104,15 @@ def plan(inventory: dict, capability_registry: dict, desired_state: dict, safety
     mutation of any input. `desired_state` is assumed already
     `desired_state.validate()`-passed; this function does not
     re-validate it (see module docstring)."""
-    safety_policy = safety_policy or DEFAULT_SAFETY_POLICY
+    safety_policy, policy_errors = safety_policy_schema.effective_policy(safety_policy)
+    if policy_errors:
+        return {
+            "outcome": "stopped",
+            "selected_topology": None,
+            "plan_ir": None,
+            "rejected_alternatives": [],
+            "failure_reason": "invalid safety policy: " + "; ".join(policy_errors),
+        }
 
     if inventory.get("schema_version") != SUPPORTED_INVENTORY_SCHEMA:
         return {"outcome": "stopped", "selected_topology": None, "plan_ir": None,
