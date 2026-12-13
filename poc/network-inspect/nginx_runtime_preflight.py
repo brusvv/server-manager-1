@@ -39,7 +39,7 @@ def _valid_absolute_path(value: object) -> bool:
         and value.startswith("/")
         and value != "/"
         and posixpath.normpath(value) == value
-        and "\\\\" not in value
+        and "\\" not in value
         and all(part not in (".", "..") for part in value.split("/"))
     )
 
