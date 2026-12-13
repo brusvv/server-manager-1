@@ -74,7 +74,7 @@ def _lex(dump: str) -> tuple[list[_Token], list[str]]:
             tokens.append(_Token(ch, ch, line, source_file))
             i += 1
             continue
-        if ch in ("\\\"", "\\'"):
+        if ch == chr(34) or ch == chr(39):
             quote = ch
             token_line = line
             i += 1
