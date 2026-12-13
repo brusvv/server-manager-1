@@ -629,7 +629,7 @@ class TestPlanValidatorArchitecture(unittest.TestCase):
         import ast
         import inspect
         tree = ast.parse(inspect.getsource(plan_validator))
-        allowed_stdlib = {"re", "dataclasses", "typing", "__future__"}
+        allowed_stdlib = {"re", "ipaddress", "dataclasses", "typing", "__future__"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -638,6 +638,49 @@ class TestPlanValidatorArchitecture(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 top = (node.module or "").split(".")[0]
                 self.assertIn(top, allowed_stdlib | {"plan_ir"}, f"unexpected import from: {node.module}")
+
+
+
+class TestExposureValidation(unittest.TestCase):
+    def _plan(self, ip, exposure):
+        svc = plan_ir.build_service_entry(
+            "svc", "colocated", "create", "none",
+            plan_ir.build_listener("tcp", ip, 443), None, [], "not_supported", None,
+            exposure=exposure,
+        )
+        return plan_ir.assemble([plan_ir.build_group("DIRECT_TCP", None, [svc])])
+
+    def test_public_listener_ip_is_accepted(self):
+        result = plan_validator.validate_plan(self._plan("203.0.113.10", "public"))
+        self.assertTrue(result.valid, result.diagnostics)
+
+    def test_private_listener_ip_is_accepted(self):
+        result = plan_validator.validate_plan(self._plan("192.168.10.5", "private"))
+        self.assertTrue(result.valid, result.diagnostics)
+
+    def test_localhost_listener_ip_is_accepted(self):
+        result = plan_validator.validate_plan(self._plan("127.0.0.1", "localhost"))
+        self.assertTrue(result.valid, result.diagnostics)
+
+    def test_private_address_cannot_be_marked_public(self):
+        result = plan_validator.validate_plan(self._plan("192.168.10.5", "public"))
+        self.assertFalse(result.valid)
+        self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
+
+    def test_public_address_cannot_be_marked_private(self):
+        result = plan_validator.validate_plan(self._plan("8.8.8.8", "private"))
+        self.assertFalse(result.valid)
+        self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
+
+    def test_non_loopback_address_cannot_be_marked_localhost(self):
+        result = plan_validator.validate_plan(self._plan("192.168.10.5", "localhost"))
+        self.assertFalse(result.valid)
+        self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
+
+    def test_loopback_address_cannot_be_marked_public(self):
+        result = plan_validator.validate_plan(self._plan("127.0.0.1", "public"))
+        self.assertFalse(result.valid)
+        self.assertIn("listener_ip_exposure_mismatch", [d.code for d in result.diagnostics])
 
 
 # ─────────────────────────────────────────────────────────────────────
