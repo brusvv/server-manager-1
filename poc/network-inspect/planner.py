@@ -39,6 +39,7 @@ PLANNER INPUT CONTRACT
 |----------------------------------------|-----------------------|--------------|
 | listeners[] + ownership                | Inventory             | yes          |
 | public_ipv4.count / .addresses         | Inventory             | yes          |
+| interfaces[].addresses (private IPv4)  | Inventory             | yes          |
 | hysteria2.obfuscation.effective_value  | Inventory             | yes          |
 | firewall.authoritative_frontend        | Inventory             | yes          |
 | any tcp.*/udp.* capability dimension   | Capability Registry   | yes, EXCLUSIVELY |
@@ -110,6 +111,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import ipaddress
 from typing import Any, Optional
 
 import plan_ir
@@ -209,6 +211,8 @@ def _placement_compatible(a: dict, b: dict) -> bool:
     and to enumerate optional pairwise sharing candidates (when only
     'preferred'/'allowed' is involved)."""
     if a.get("transport") != b.get("transport"):
+        return False
+    if a.get("exposure") != b.get("exposure"):
         return False
     a_port, b_port = a.get("port") or {}, b.get("port") or {}
     if a_port.get("sharing") == "forbidden" or b_port.get("sharing") == "forbidden":
@@ -913,9 +917,7 @@ def _score(candidate: dict, effective_ds: dict, inventory: dict, capability_regi
 # ─────────────────────────────────────────────────────────────────────
 
 def _forced_ip_value(candidate: dict) -> Optional[str]:
-    """The explicit `ip.selection: specific` anchor value for this
-    candidate's group, if any — `None` means the group has no fixed
-    requirement and is free to be assigned any public address."""
+    """The explicit `ip.selection: specific` anchor for this candidate."""
     specific_values = sorted({
         s["ip"]["value"] for s in candidate["services"]
         if (s.get("ip") or {}).get("selection") == "specific" and s["ip"].get("value")
@@ -923,95 +925,153 @@ def _forced_ip_value(candidate: dict) -> Optional[str]:
     return specific_values[0] if specific_values else None
 
 
+def _private_ipv4_addresses(inventory: dict) -> list[str]:
+    """Return configured RFC1918 IPv4 addresses from interface Inventory."""
+    networks = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+    )
+    found = set()
+    interfaces = inventory.get("interfaces") or {}
+    if interfaces.get("available") is not True:
+        return []
+    for iface in interfaces.get("interfaces", []):
+        for addr in iface.get("addresses", []):
+            if addr.get("family") != "inet" or not addr.get("address"):
+                continue
+            try:
+                parsed = ipaddress.ip_address(addr["address"])
+            except ValueError:
+                continue
+            if parsed.version == 4 and any(parsed in network for network in networks):
+                found.add(str(parsed))
+    return sorted(found)
+
+
+def _exposure_addresses(exposure: str, inventory: dict) -> list[str]:
+    if exposure == "public":
+        return sorted({
+            str(row["address"]) for row in (inventory.get("public_ipv4", {}).get("addresses") or [])
+            if row.get("address")
+        })
+    if exposure == "private":
+        return _private_ipv4_addresses(inventory)
+    if exposure == "localhost":
+        return ["127.0.0.1"]
+    return []
+
+
 def _resolve_all_ips(selected: list, effective_ds: dict, inventory: dict):
-    """Resolves one IP address per selected candidate/group, GLOBALLY
-    across the whole selected set — fixing a real defect where each
-    group was previously resolved independently
-    (`_resolve_group_ip`'s original per-candidate-only scope), with no
-    memory of what address a DIFFERENT group already received. That
-    independence meant an explicit `ip.selection: separate_from_service`
-    constraint spanning two different groups could be silently violated
-    whenever neither group had a `specific` anchor — both would fall
-    back to the identical default address, with no port collision to
-    accidentally surface the mistake (an even quieter failure than a
-    port collision, since `plan_validator.py` has no way to check it:
-    the original `separate_from_service` intent does not survive into
-    Plan IR at all — this is exactly why the fix belongs HERE, in
-    Planner, using information (`effective_ds`) that no downstream
-    layer has access to, rather than in the Validator or a schema
-    change).
+    """Resolve one deterministic IPv4 bind address per candidate.
 
-    Deterministic greedy coloring, not a general allocator: process
-    candidates in `candidate_id`-sorted order; a group with a `specific`
-    anchor keeps that literal value (unchanged behavior); every other
-    group defaults to `addresses[0]` (UNCHANGED from prior behavior
-    when no separation constraint applies — this preserves the
-    existing "simple by default" bias and every pre-existing test's
-    expected output byte-for-byte) UNLESS that default is already used
-    by a DIFFERENT group this one has an explicit
-    `separate_from_service` relationship with, in which case the next
-    available, not-yet-conflicting address (still deterministically
-    the smallest such address) is used instead.
+    Candidate groups are joined by explicit same_as_service edges, while
+    separate_from_service edges become graph-coloring constraints. Each
+    connected same-IP component must have one exposure class and one
+    compatible explicit address. No fallback address is invented.
+    """
+    service_to_candidate_id = {
+        sid: c["candidate_id"] for c in selected for sid in c["service_ids"]
+    }
+    candidate_by_id = {c["candidate_id"]: c for c in selected}
+    parent = {cid: cid for cid in candidate_by_id}
 
-    Returns (ip_by_candidate_id: dict, infeasible_reason: str | None).
-    A non-None `infeasible_reason` means no valid assignment exists —
-    e.g., more mutually-separated groups than distinct public IPv4
-    addresses — and the caller must treat this as `unsatisfiable`,
-    never silently reuse a colliding address."""
-    service_to_candidate_id = {sid: c["candidate_id"] for c in selected for sid in c["service_ids"]}
+    def find(cid):
+        while parent[cid] != cid:
+            parent[cid] = parent[parent[cid]]
+            cid = parent[cid]
+        return cid
 
-    # Undirected "must differ" adjacency between CANDIDATES (not
-    # services), derived from every `separate_from_service` edge in
-    # the effective Desired State that spans two different groups.
-    # (An edge whose two services ended up in the SAME group is
-    # impossible by construction — `_forced_separate`/
-    # `_placement_compatible` already prevent that pairing from ever
-    # being grouped together, so no self-loop can occur here.)
-    must_differ: dict = {}
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    must_differ: dict[str, set[str]] = {}
     for svc in effective_ds.get("services", []):
         ip = svc.get("ip") or {}
-        if ip.get("selection") != "separate_from_service":
-            continue
-        other_id = ip.get("separate_from_service")
         this_cid = service_to_candidate_id.get(svc["id"])
-        other_cid = service_to_candidate_id.get(other_id)
-        if this_cid is None or other_cid is None or this_cid == other_cid:
+        if this_cid is None:
             continue
-        must_differ.setdefault(this_cid, set()).add(other_cid)
-        must_differ.setdefault(other_cid, set()).add(this_cid)
+        if ip.get("selection") == "same_as_service":
+            other_cid = service_to_candidate_id.get(ip.get("same_as_service"))
+            if other_cid is not None:
+                union(this_cid, other_cid)
+        elif ip.get("selection") == "separate_from_service":
+            other_cid = service_to_candidate_id.get(ip.get("separate_from_service"))
+            if other_cid is not None and other_cid != this_cid:
+                must_differ.setdefault(this_cid, set()).add(other_cid)
+                must_differ.setdefault(other_cid, set()).add(this_cid)
 
-    pub = inventory.get("public_ipv4", {})
-    all_addresses = sorted({a["address"] for a in (pub.get("addresses") or [])})
-    fallback_address = all_addresses[0] if all_addresses else "0.0.0.0"
+    components: dict[str, list[str]] = {}
+    for cid in sorted(candidate_by_id):
+        components.setdefault(find(cid), []).append(cid)
 
-    ip_by_candidate_id: dict = {}
-    for c in sorted(selected, key=lambda c: c["candidate_id"]):
-        cid = c["candidate_id"]
-        forced = _forced_ip_value(c)
-        if forced is not None:
-            ip_by_candidate_id[cid] = forced
-            continue
+    component_for = {cid: root for root, members in components.items() for cid in members}
+    component_neighbors: dict[str, set[str]] = {root: set() for root in components}
+    for cid, neighbors in must_differ.items():
+        root = component_for[cid]
+        for other in neighbors:
+            other_root = component_for[other]
+            if root == other_root:
+                return None, (
+                    f"same_as_service and separate_from_service constraints conflict "
+                    f"within candidate component {root!r}"
+                )
+            component_neighbors[root].add(other_root)
 
-        neighbor_colors = {
-            ip_by_candidate_id[n] for n in must_differ.get(cid, ())
-            if n in ip_by_candidate_id
+    resolved_by_component: dict[str, str] = {}
+    for root, members in sorted(components.items()):
+        member_candidates = [candidate_by_id[cid] for cid in members]
+        exposures = {
+            svc.get("exposure") for candidate in member_candidates for svc in candidate["services"]
         }
-        if fallback_address not in neighbor_colors:
-            ip_by_candidate_id[cid] = fallback_address
-            continue
-
-        remaining = [a for a in all_addresses if a not in neighbor_colors]
-        if not remaining:
-            return None, (
-                f"candidate {cid!r} requires an IPv4 address distinct from "
-                f"{sorted(neighbor_colors)!r} (per an explicit "
-                f"ip.selection: separate_from_service requirement), but "
-                f"Inventory reports no distinct public IPv4 address available "
-                f"(known addresses: {all_addresses!r})"
+        if len(exposures) != 1:
+            return None, f"same-IP component {root!r} contains incompatible exposure classes: {sorted(map(str, exposures))!r}"
+        exposure = next(iter(exposures))
+        available = _exposure_addresses(exposure, inventory)
+        if not available:
+            source = "public_ipv4.addresses" if exposure == "public" else (
+                "interfaces.interfaces[].addresses" if exposure == "private" else "loopback"
             )
-        ip_by_candidate_id[cid] = remaining[0]
+            return None, (
+                f"exposure {exposure!r} has no eligible IPv4 bind address in Inventory "
+                f"({source}); refusing to invent a fallback address"
+            )
 
-    return ip_by_candidate_id, None
+        forced_values = sorted({
+            value for candidate in member_candidates
+            for value in [_forced_ip_value(candidate)] if value is not None
+        })
+        if len(forced_values) > 1:
+            return None, f"same-IP component {root!r} contains conflicting specific IP values: {forced_values!r}"
+        if forced_values:
+            chosen = forced_values[0]
+            if chosen not in available:
+                # A localhost-specific address is intentionally pinned to 127.0.0.1.
+                return None, (
+                    f"specific IP {chosen!r} for exposure {exposure!r} is not present "
+                    f"in the eligible Inventory address set {available!r}"
+                )
+        else:
+            blocked = {
+                resolved_by_component[n]
+                for n in component_neighbors[root] if n in resolved_by_component
+            }
+            choices = [address for address in available if address not in blocked]
+            if not choices:
+                return None, (
+                    f"exposure {exposure!r} has no distinct IPv4 address available for "
+                    f"component {root!r} under separate_from_service constraints; "
+                    f"conflicting addresses: {sorted(blocked)!r}"
+                )
+            chosen = choices[0]
+        resolved_by_component[root] = chosen
+
+    return {
+        cid: resolved_by_component[component_for[cid]]
+        for cid in candidate_by_id
+    }, None
 
 
 def _build_plan_ir(selected: list, effective_ds: dict, inventory: dict, safety_policy: dict, ip_by_candidate_id: dict):
@@ -1054,6 +1114,7 @@ def _build_plan_ir(selected: list, effective_ds: dict, inventory: dict, safety_p
                 action=action,
                 change_scope=change_scope,
                 listener=plan_ir.build_listener(svc.get("transport"), group_ip, resolved_port),
+                exposure=svc.get("exposure"),
                 routing=routing,
                 required_capabilities=dims,
                 proxy_protocol=(svc.get("proxy_protocol") or {}).get("accept", "not_supported"),

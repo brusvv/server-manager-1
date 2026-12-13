@@ -154,6 +154,7 @@ a `sorted()` list before any diagnostic is emitted from it.
 from __future__ import annotations
 
 import re
+import ipaddress
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Optional
 
@@ -163,6 +164,7 @@ SUPPORTED_SCHEMA = plan_ir.SCHEMA_VERSION
 
 _IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 _VALID_TRANSPORTS = ("tcp", "udp")
+_VALID_EXPOSURES = ("public", "private", "localhost")
 _VALID_PROXY_PROTOCOL = ("required", "optional", "not_supported")
 _VALID_BACKEND_KINDS = ("loopback_tcp", "loopback_udp")
 _SHARED_TOPOLOGIES = ("SHARED_TCP_SNI", "SHARED_UDP_QUIC_SNI")
@@ -179,6 +181,28 @@ def _is_valid_ipv4(s: Any) -> bool:
 
 
 _DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _ip_matches_exposure(value: Any, exposure: Any) -> bool:
+    if not _is_valid_ipv4(value):
+        return False
+    address = ipaddress.ip_address(value)
+    if exposure == "localhost":
+        return address == ipaddress.ip_address("127.0.0.1")
+    if exposure == "private":
+        return any(address in network for network in (
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+        ))
+    if exposure == "public":
+        documentation_ranges = (
+            ipaddress.ip_network("192.0.2.0/24"),
+            ipaddress.ip_network("198.51.100.0/24"),
+            ipaddress.ip_network("203.0.113.0/24"),
+        )
+        return address.is_global or any(address in network for network in documentation_ranges)
+    return False
 
 
 def _is_valid_sni_hostname(value: Any) -> bool:
@@ -305,6 +329,9 @@ def _validate_structure(plan: Any) -> list:
             sid = svc.get("service_id")
             if not isinstance(sid, str) or not sid:
                 _err(diags, "invalid_service_id", gid, f"{spath}.service_id", "service_id must be a non-empty string")
+            if svc.get("exposure") not in _VALID_EXPOSURES:
+                _err(diags, "invalid_exposure", sid, f"{spath}.exposure",
+                     f"{svc.get('exposure')!r} is not one of {_VALID_EXPOSURES!r}")
             if svc.get("placement") not in plan_ir.PLACEMENTS:
                 _err(diags, "invalid_placement", sid, f"{spath}.placement", f"{svc.get('placement')!r} is not one of {plan_ir.PLACEMENTS!r}")
             if svc.get("action") not in plan_ir.ACTIONS:
@@ -322,6 +349,11 @@ def _validate_structure(plan: Any) -> list:
                 if not _is_valid_ipv4(listener.get("ip")):
                     _err(diags, "invalid_listener_ip", sid, f"{spath}.listener.ip",
                          f"{listener.get('ip')!r} is not a syntactically valid IPv4 address")
+                elif svc.get("exposure") in _VALID_EXPOSURES and not _ip_matches_exposure(
+                    listener.get("ip"), svc.get("exposure")
+                ):
+                    _err(diags, "listener_ip_exposure_mismatch", sid, f"{spath}.listener.ip",
+                         f"listener IP {listener.get('ip')!r} does not satisfy exposure {svc.get('exposure')!r}")
                 port = listener.get("port")
                 if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
                     _err(diags, "invalid_listener_port", sid, f"{spath}.listener.port",

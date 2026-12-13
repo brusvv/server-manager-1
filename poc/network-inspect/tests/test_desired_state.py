@@ -108,5 +108,81 @@ class TestSniHostnameValidation(unittest.TestCase):
                 self.assertIn("invalid_sni_hostname", [e.code for e in result.errors])
 
 
+
+class TestExposureIpContract(unittest.TestCase):
+    def _document(self, exposure, selection, value=None, same_as=None, separate_from=None):
+        service = {
+            "id": "svc", "transport": "tcp", "exposure": exposure,
+            "port": {"selection": "specific", "value": 443, "sharing": "allowed"},
+            "ip": {"selection": selection, "value": value,
+                   "same_as_service": same_as, "separate_from_service": separate_from},
+        }
+        return {"schema_version": ds.SCHEMA_VERSION, "services": [service]}
+
+    def test_public_any_public_is_valid(self):
+        self.assertTrue(ds.validate(self._document("public", "any_public")).valid)
+
+    def test_private_any_private_is_valid(self):
+        self.assertTrue(ds.validate(self._document("private", "any_private")).valid)
+
+    def test_localhost_loopback_is_valid(self):
+        self.assertTrue(ds.validate(self._document("localhost", "loopback")).valid)
+
+    def test_exposure_selection_mismatch_is_rejected(self):
+        for exposure, selection in (("public", "any_private"), ("private", "any_public"),
+                                    ("localhost", "any_public"), ("localhost", "any_private")):
+            with self.subTest(exposure=exposure, selection=selection):
+                result = ds.validate(self._document(exposure, selection))
+                self.assertFalse(result.valid)
+                self.assertIn("ip_selection_exposure_mismatch", [e.code for e in result.errors])
+
+    def test_specific_private_address_matches_private_exposure(self):
+        result = ds.validate(self._document("private", "specific", "192.168.10.5"))
+        self.assertTrue(result.valid, result.errors)
+
+    def test_specific_public_documentation_address_is_accepted_for_fixtures(self):
+        result = ds.validate(self._document("public", "specific", "203.0.113.10"))
+        self.assertTrue(result.valid, result.errors)
+
+    def test_specific_address_with_wrong_exposure_is_rejected(self):
+        result = ds.validate(self._document("private", "specific", "8.8.8.8"))
+        self.assertFalse(result.valid)
+        self.assertIn("ip_exposure_mismatch", [e.code for e in result.errors])
+
+    def test_cgnat_address_is_not_public_exposure(self):
+        result = ds.validate(self._document("public", "specific", "100.64.0.10"))
+        self.assertFalse(result.valid)
+        self.assertIn("ip_exposure_mismatch", [e.code for e in result.errors])
+
+    def test_localhost_specific_must_be_loopback_bind(self):
+        result = ds.validate(self._document("localhost", "specific", "192.168.1.10"))
+        self.assertFalse(result.valid)
+        self.assertIn("ip_exposure_mismatch", [e.code for e in result.errors])
+
+    def test_localhost_cannot_request_separate_ip(self):
+        doc = self._document("localhost", "separate_from_service", separate_from="other")
+        doc["services"].append({
+            "id": "other", "transport": "tcp", "exposure": "localhost",
+            "port": {"selection": "specific", "value": 8443, "sharing": "allowed"},
+            "ip": {"selection": "loopback", "value": None,
+                   "same_as_service": None, "separate_from_service": None},
+        })
+        result = ds.validate(doc)
+        self.assertFalse(result.valid)
+        self.assertIn("localhost_cannot_separate_ip", [e.code for e in result.errors])
+
+    def test_same_as_service_requires_same_exposure(self):
+        doc = self._document("private", "same_as_service", same_as="other")
+        doc["services"].append({
+            "id": "other", "transport": "tcp", "exposure": "public",
+            "port": {"selection": "specific", "value": 8443, "sharing": "allowed"},
+            "ip": {"selection": "any_public", "value": None,
+                   "same_as_service": None, "separate_from_service": None},
+        })
+        result = ds.validate(doc)
+        self.assertFalse(result.valid)
+        self.assertIn("same_as_exposure_mismatch", [e.code for e in result.errors])
+
+
 if __name__ == "__main__":
     unittest.main()

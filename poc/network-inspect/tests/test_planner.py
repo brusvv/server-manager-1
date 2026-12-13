@@ -90,10 +90,10 @@ _CADDY_QUIC_FULL = _provider(**{
 
 
 def _svc(id, transport="tcp", port_selection="specific", port_value=443, sharing="allowed",
-          ip_selection="any_public", ip_value=None, same_as=None, separate_from=None,
+          ip_selection="any_public", ip_value=None, same_as=None, separate_from=None, exposure="public",
           tls=None, quic=None, proxy_protocol=None, exclusivity=None, backend_hint=None):
     svc = {
-        "id": id, "transport": transport, "exposure": "public",
+        "id": id, "transport": transport, "exposure": exposure,
         "port": {"selection": port_selection, "value": port_value, "sharing": sharing},
         "ip": {"selection": ip_selection, "value": ip_value, "same_as_service": same_as,
                "separate_from_service": separate_from},
@@ -286,7 +286,10 @@ class TestPortsAndIps(unittest.TestCase):
                  backend_hint={"loopback_port": 8002}),
         )
         _assert_valid_ds(doc)
-        result = planner.plan(_inventory(), _registry(nginx=_NGINX_TCP_FULL), doc)
+        result = planner.plan(
+            _inventory(public_ipv4_addresses=[{"interface": "eth0", "address": "203.0.113.99"}]),
+            _registry(nginx=_NGINX_TCP_FULL), doc
+        )
         self.assertEqual(result["outcome"], "planned")
         group = result["plan_ir"]["groups"][0]
         ips = {s["listener"]["ip"] for s in group["services"]}
@@ -760,6 +763,81 @@ class TestTeleMT(unittest.TestCase):
         result = planner.plan(_inventory(), _registry(caddy_l4=_CADDY_QUIC_FULL), doc)
         self.assertEqual(result["outcome"], "unsatisfiable")
         self.assertTrue(any(r["rejection_class"] == "capability_unresolved" for r in result["rejected_alternatives"]))
+
+
+
+class TestExposureResolution(unittest.TestCase):
+    def test_public_exposure_uses_public_inventory_address(self):
+        doc = _doc(_svc("pub", exposure="public"))
+        _assert_valid_ds(doc)
+        result = planner.plan(_inventory(public_ipv4_count=1), _registry(), doc)
+        self.assertEqual(result["outcome"], "planned")
+        svc = result["plan_ir"]["groups"][0]["services"][0]
+        self.assertEqual(svc["exposure"], "public")
+        self.assertEqual(svc["listener"]["ip"], "203.0.113.10")
+
+    def test_private_exposure_uses_rfc1918_interface_address(self):
+        inv = _inventory(interfaces={"available": True, "interfaces": [
+                {"name": "eth1", "addresses": [
+                    {"family": "inet", "address": "192.168.10.5"},
+                    {"family": "inet", "address": "169.254.1.2"},
+                    {"family": "inet6", "address": "fd00::1"},
+                ]}
+            ]})
+        doc = _doc(_svc("private", exposure="private", ip_selection="any_private"))
+        _assert_valid_ds(doc)
+        result = planner.plan(inv, _registry(), doc)
+        self.assertEqual(result["outcome"], "planned")
+        svc = result["plan_ir"]["groups"][0]["services"][0]
+        self.assertEqual(svc["exposure"], "private")
+        self.assertEqual(svc["listener"]["ip"], "192.168.10.5")
+
+    def test_private_exposure_without_private_address_is_unsatisfiable(self):
+        inv = _inventory()
+        doc = _doc(_svc("private", exposure="private", ip_selection="any_private"))
+        _assert_valid_ds(doc)
+        result = planner.plan(inv, _registry(), doc)
+        self.assertEqual(result["outcome"], "unsatisfiable")
+        self.assertIn("no eligible IPv4 bind address", result["failure_reason"])
+
+    def test_private_exposure_requires_available_interface_inventory(self):
+        inv = _inventory(interfaces={"available": False, "reason": "ip_failed", "interfaces": []})
+        doc = _doc(_svc("private", exposure="private", ip_selection="any_private"))
+        _assert_valid_ds(doc)
+        result = planner.plan(inv, _registry(), doc)
+        self.assertEqual(result["outcome"], "unsatisfiable")
+
+    def test_localhost_exposure_uses_loopback_only(self):
+        doc = _doc(_svc("local", exposure="localhost", ip_selection="loopback"))
+        _assert_valid_ds(doc)
+        result = planner.plan(_inventory(), _registry(), doc)
+        self.assertEqual(result["outcome"], "planned")
+        svc = result["plan_ir"]["groups"][0]["services"][0]
+        self.assertEqual(svc["exposure"], "localhost")
+        self.assertEqual(svc["listener"]["ip"], "127.0.0.1")
+
+    def test_same_as_service_resolves_across_candidate_groups(self):
+        doc = _doc(
+            _svc("a", port_value=443, exposure="private", ip_selection="any_private"),
+            _svc("b", port_value=8443, exposure="private", ip_selection="same_as_service", same_as="a"),
+        )
+        _assert_valid_ds(doc)
+        inv = _inventory(interfaces={"available": True, "interfaces": [
+            {"name": "eth1", "addresses": [{"family": "inet", "address": "10.10.0.2"}]}
+        ]})
+        result = planner.plan(inv, _registry(), doc)
+        self.assertEqual(result["outcome"], "planned")
+        ips = {svc["listener"]["ip"] for group in result["plan_ir"]["groups"] for svc in group["services"]}
+        self.assertEqual(ips, {"10.10.0.2"})
+
+    def test_required_sharing_across_exposures_is_rejected_by_desired_state(self):
+        doc = _doc(
+            _svc("a", sharing="required", exposure="public"),
+            _svc("b", sharing="required", exposure="private", ip_selection="any_private"),
+        )
+        result = ds.validate(doc)
+        self.assertFalse(result.valid)
+        self.assertIn("sharing_required_no_partner", [e.code for e in result.errors])
 
 
 # ─────────────────────────────────────────────────────────────────────

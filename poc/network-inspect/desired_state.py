@@ -104,7 +104,7 @@ _VALID_TRANSPORTS = ("tcp", "udp")
 _VALID_EXPOSURES = ("public", "private", "localhost")
 _VALID_PORT_SELECTIONS = ("specific", "any", "preferred")
 _VALID_SHARING = ("required", "preferred", "allowed", "forbidden")
-_VALID_IP_SELECTIONS = ("specific", "any_public", "same_as_service", "separate_from_service")
+_VALID_IP_SELECTIONS = ("specific", "any_public", "any_private", "loopback", "same_as_service", "separate_from_service")
 _VALID_TLS_MODES = ("termination", "passthrough")
 _VALID_QUIC_SNI_ROUTING = ("passthrough", "not_required")
 _VALID_PROXY_PROTOCOL_ACCEPT = ("required", "optional", "not_supported")
@@ -273,7 +273,7 @@ def _validate_service(errors: list[ValidationError], svc: dict, path: str, servi
     _check_enum(errors, svc.get("exposure"), _VALID_EXPOSURES, f"{path}.exposure")
 
     _validate_port(errors, svc.get("port"), f"{path}.port")
-    _validate_ip(errors, svc.get("ip"), f"{path}.ip", svc.get("id"), services_by_id)
+    _validate_ip(errors, svc.get("ip"), f"{path}.ip", svc.get("id"), services_by_id, svc.get("exposure"))
 
     tls = svc.get("tls")
     if tls is not None:
@@ -333,7 +333,27 @@ def _validate_port(errors: list[ValidationError], port: Any, path: str) -> None:
     _check_enum(errors, port.get("sharing"), _VALID_SHARING, f"{path}.sharing")
 
 
-def _validate_ip(errors: list[ValidationError], ip: Any, path: str, own_id: Any, services_by_id: dict[str, dict]) -> None:
+def _ip_matches_exposure(address, exposure: Any) -> bool:
+    """Classify a literal IPv4 bind address against the Desired State contract."""
+    if exposure == "localhost":
+        return address == ipaddress.ip_address("127.0.0.1")
+    if exposure == "private":
+        return any(address in network for network in (
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+        ))
+    if exposure == "public":
+        documentation_ranges = (
+            ipaddress.ip_network("192.0.2.0/24"),
+            ipaddress.ip_network("198.51.100.0/24"),
+            ipaddress.ip_network("203.0.113.0/24"),
+        )
+        return address.is_global or any(address in network for network in documentation_ranges)
+    return False
+
+
+def _validate_ip(errors: list[ValidationError], ip: Any, path: str, own_id: Any, services_by_id: dict[str, dict], exposure: Any) -> None:
     if ip is None:
         _err(errors, "missing_field", path, "ip is required")
         return
@@ -352,17 +372,46 @@ def _validate_ip(errors: list[ValidationError], ip: Any, path: str, own_id: Any,
     if selection == "specific":
         if not value or not isinstance(value, str):
             _err(errors, "ip_value_required", f"{path}.value", "value is required (non-empty string) when selection == 'specific'")
+        else:
+            try:
+                parsed_ip = ipaddress.ip_address(value)
+                if parsed_ip.version != 4:
+                    raise ValueError("IPv4 required")
+                if not _ip_matches_exposure(parsed_ip, exposure):
+                    _err(errors, "ip_exposure_mismatch", f"{path}.value",
+                         f"specific IPv4 address {value!r} does not match exposure {exposure!r}")
+            except ValueError:
+                _err(errors, "invalid_ipv4_address", f"{path}.value",
+                     f"{value!r} is not a valid IPv4 address")
     elif value is not None:
         _err(errors, "ip_value_forbidden", f"{path}.value", f"value must be null when selection == {selection!r}")
 
+    allowed_by_exposure = {
+        "public": {"specific", "any_public", "same_as_service", "separate_from_service"},
+        "private": {"specific", "any_private", "same_as_service", "separate_from_service"},
+        "localhost": {"specific", "loopback", "same_as_service"},
+    }
+    allowed = allowed_by_exposure.get(exposure, set())
+    if selection not in allowed:
+        _err(errors, "ip_selection_exposure_mismatch", f"{path}.selection",
+             f"selection {selection!r} is not compatible with exposure {exposure!r}; "
+             f"expected one of {sorted(allowed)!r}")
+
     if selection == "same_as_service":
         _validate_service_reference(errors, same_as, f"{path}.same_as_service", "ip_same_as_service", own_id, services_by_id)
+        other = services_by_id.get(same_as) if isinstance(same_as, str) else None
+        if other is not None and other.get("exposure") != exposure:
+            _err(errors, "same_as_exposure_mismatch", f"{path}.same_as_service",
+                 f"service {own_id!r} and referenced service {same_as!r} must have the same exposure")
     elif same_as is not None:
         _err(errors, "ip_same_as_service_forbidden", f"{path}.same_as_service",
              f"same_as_service must be null when selection == {selection!r}")
 
     if selection == "separate_from_service":
         _validate_service_reference(errors, separate_from, f"{path}.separate_from_service", "ip_separate_from_service", own_id, services_by_id)
+        if exposure == "localhost":
+            _err(errors, "localhost_cannot_separate_ip", f"{path}.selection",
+                 "localhost exposure has one supported bind address and cannot satisfy separate_from_service")
     elif separate_from is not None:
         _err(errors, "ip_separate_from_service_forbidden", f"{path}.separate_from_service",
              f"separate_from_service must be null when selection == {selection!r}")
@@ -554,6 +603,8 @@ def _validate_cross_service_sharing(errors: list[ValidationError], services: lis
                 continue
             other_port = other.get("port") or {}
             if other.get("transport") != svc.get("transport"):
+                continue
+            if other.get("exposure") != svc.get("exposure"):
                 continue
             if other_port.get("sharing") == "forbidden":
                 continue
