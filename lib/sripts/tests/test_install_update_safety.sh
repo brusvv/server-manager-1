@@ -24,7 +24,7 @@ if grep -Eq 'stump3/server-manager|origin/main|reset --hard' lib/panel/managemen
     fail "legacy updater source or destructive reset remains"
 fi
 grep -Fq 'merge --ff-only --quiet FETCH_HEAD' lib/panel/management.sh || fail "fast-forward-only update"
-grep -Fq 'git status --porcelain' lib/panel/management.sh || fail "dirty worktree guard"
+grep -Fq 'status --porcelain' lib/panel/management.sh || fail "dirty worktree guard"
 grep -Fq 'branch --show-current' lib/panel/management.sh || fail "branch guard"
 grep -Fq 'remote get-url origin' lib/panel/management.sh || fail "origin guard"
 pass "Updater is pinned to bootstrap repo/ref and refuses destructive/non-FF updates"
