@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 
 from nginx_filesystem_inspector import FilesystemInspection
+from nginx_linux_filesystem_profile import FilesystemProfile
+from nginx_repeated_filesystem_profile_gate import compare_repeated_filesystem_profiles
 
 _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _NONCE_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -65,6 +67,8 @@ class HostEvidenceEnvelope:
     runtime_include_path: str
     host_filesystem_inspection: FilesystemInspection
     container_filesystem_inspection: FilesystemInspection
+    host_filesystem_profiles: tuple[FilesystemProfile, ...]
+    container_filesystem_profiles: tuple[FilesystemProfile, ...]
     collection_started_monotonic_ns: int
     collection_finished_monotonic_ns: int
 
@@ -131,9 +135,9 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 1 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 1")
-    if envelope.protocol_version != 1 or isinstance(envelope.protocol_version, bool):
+    if request.protocol_version != 2 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 2")
+    if envelope.protocol_version != 2 or isinstance(envelope.protocol_version, bool):
         errors.append("envelope protocol_version must be integer 1")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
@@ -237,6 +241,23 @@ def validate_host_evidence_envelope(
             errors.append(f"{label} is not valid")
         if inspection.path != expected_path:
             errors.append(f"{label}.path does not match its expected path")
+
+
+    profile_gate = compare_repeated_filesystem_profiles(
+        host_profiles=envelope.host_filesystem_profiles,
+        container_profiles=envelope.container_filesystem_profiles,
+        expected_host_path=envelope.host_include_path,
+        expected_container_path=envelope.runtime_include_path,
+    )
+    if profile_gate.status != "SUPPORTED":
+        errors.extend(
+            f"filesystem profile evidence: {item}"
+            for item in profile_gate.diagnostics
+        )
+        if not profile_gate.diagnostics:
+            errors.append(
+                f"filesystem profile evidence returned {profile_gate.status}"
+            )
 
     if not _positive_int(envelope.collection_started_monotonic_ns):
         errors.append("collection_started_monotonic_ns must be a positive integer")
