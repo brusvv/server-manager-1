@@ -71,7 +71,7 @@ class TestMountInfoParser(unittest.TestCase):
         self.assertEqual(entries[1].filesystem_type, "ext4")
 
     def test_decodes_kernel_path_escapes(self):
-        text = "7 1 8:1 / /srv/nginx\\\\040conf rw - ext4 /dev/vda1 rw\n"
+        text = "7 1 8:1 / /srv/nginx\\040conf rw - ext4 /dev/vda1 rw\n"
         entries = parse_mountinfo_text(text)
         self.assertEqual(entries[0].mount_point, "/srv/nginx conf")
 
@@ -89,7 +89,7 @@ class TestMountInfoParser(unittest.TestCase):
 
     def test_rejects_unknown_octal_escape(self):
         with self.assertRaises(ContainerMountInfoError):
-            parse_mountinfo_text("7 1 8:1 / /bad\\\\777path rw - ext4 /dev/vda1 rw\n")
+            parse_mountinfo_text("7 1 8:1 / /bad\\777path rw - ext4 /dev/vda1 rw\n")
 
     def test_engine_snapshot_requires_stable_namespace_framing(self):
         payload = (
