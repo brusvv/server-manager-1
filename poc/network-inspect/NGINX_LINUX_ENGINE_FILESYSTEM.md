@@ -11,17 +11,17 @@
 1. Open one verified Engine session for the exact full container ID.
 2. Run `stat --version` through the same session and require GNU coreutils.
 3. Build the normalized root-to-leaf component chain for the requested non-root absolute path.
-4. For every component, run the session's fixed `stat -c '%f %u %g %d %i' -- PATH` operation.
+4. For every component, run a fixed read-only operation that opens the path, reads its kernel `mnt_id` from `/proc/self/fdinfo/3`, and obtains metadata through the same open descriptor.
 5. Stop immediately after observing a symlink or a non-directory parent.
 6. Validate the first complete chain with the existing pure `inspect_path_evidence` validator.
-7. Repeat the full chain and require byte-for-byte-equivalent normalized metadata observations.
+7. Repeat the full chain and require byte-for-byte-equivalent normalized metadata observations and identical per-component mount IDs.
 8. Close the Engine session; any peer-process, socket-path, or connection-socket drift returned by `close()` blocks the whole result.
 
-The returned result includes the Engine API identity/mount result from the same session and the validated `FilesystemInspection`.
+The returned result includes the Engine API identity/mount result from the same session, the validated `FilesystemInspection`, and two component-aligned mount-ID arrays.
 
 ## Failure behavior
 
-Missing GNU coreutils stat, exec failure, nonzero exit, stderr on success, malformed output, symlink, non-directory parent, incomplete chain, policy failure, metadata drift, session-open failure, or close-time provenance drift all produce `valid=False`.
+Missing GNU coreutils stat, exec failure, nonzero exit, stderr on success, malformed output, symlink, non-directory parent, incomplete chain, policy failure, metadata or mount-ID drift, missing/malformed fdinfo mount IDs, session-open failure, or close-time provenance drift all produce `valid=False`.
 
 ## Security boundary
 
@@ -33,4 +33,4 @@ Missing GNU coreutils stat, exec failure, nonzero exit, stderr on success, malfo
 
 ## Tests
 
-Tests use an injected session with synthetic GNU-stat output. They cover complete two-pass traversal, symlink/non-directory early stop, metadata drift, command errors, ownership policy, and close-time provenance failures. No Docker daemon or host filesystem is accessed.
+Tests use an injected session with synthetic GNU-stat output. They cover complete two-pass traversal, per-component mount-ID capture and drift, symlink/non-directory early stop, metadata drift, command errors, ownership policy, and close-time provenance failures. No Docker daemon or host filesystem is accessed.

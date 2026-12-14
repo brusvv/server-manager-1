@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from nginx_filesystem_inspector import FilesystemInspection
 from nginx_linux_filesystem_profile import FilesystemProfile, inspect_filesystem_profile
 from nginx_repeated_filesystem_profile_gate import compare_repeated_filesystem_profiles
+from nginx_linux_filesystem_profile import parse_mountinfo, resolve_mount
 
 _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _NONCE_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -91,6 +92,8 @@ class HostEvidenceEnvelope:
     container_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
     host_filesystem_namespace_samples: tuple[MountNamespaceIdentity, ...]
     container_filesystem_namespace_samples: tuple[MountNamespaceIdentity, ...]
+    host_mount_id_samples: tuple[tuple[int, ...], ...]
+    container_mount_id_samples: tuple[tuple[int, ...], ...]
     collection_started_monotonic_ns: int
     collection_finished_monotonic_ns: int
 
@@ -157,10 +160,10 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 7 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 7")
-    if envelope.protocol_version != 7 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 7")
+    if request.protocol_version != 8 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 8")
+    if envelope.protocol_version != 8 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 8")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
@@ -409,6 +412,46 @@ def validate_host_evidence_envelope(
             mount_index = index if repeats == 1 else index // repeats
             if identity != mount_samples[mount_index]:
                 errors.append(f"{label}[{index}] does not match its associated mountinfo namespace")
+
+    # Protocol v8 binds every path component to the kernel-reported mount ID
+    # of the descriptor used for that exact filesystem observation.
+    for label, id_samples, inspections, snapshots, repeats in (
+        ("host_mount_id_samples", envelope.host_mount_id_samples, envelope.host_filesystem_samples, envelope.host_mountinfo_samples, 1),
+        ("container_mount_id_samples", envelope.container_mount_id_samples, envelope.container_filesystem_samples, envelope.container_mountinfo_samples, 2),
+    ):
+        expected_count = 2 if repeats == 1 else 4
+        if not isinstance(id_samples, tuple) or len(id_samples) != expected_count:
+            errors.append(f"{label} must contain exactly {expected_count} component-aligned mount ID samples")
+            continue
+        if not isinstance(inspections, tuple) or len(inspections) != 2 or not isinstance(snapshots, tuple) or len(snapshots) != 2:
+            errors.append(f"{label} cannot bind to malformed filesystem inspections or mountinfo snapshots")
+            continue
+        for sample_index, mount_ids in enumerate(id_samples):
+            inspection_index = sample_index if repeats == 1 else sample_index // repeats
+            inspection = inspections[inspection_index]
+            snapshot = snapshots[inspection_index]
+            if not isinstance(mount_ids, tuple) or not isinstance(inspection, FilesystemInspection) or not isinstance(snapshot, MountInfoSnapshotEvidence):
+                errors.append(f"{label}[{sample_index}] has invalid evidence types")
+                continue
+            if len(mount_ids) != len(inspection.components):
+                errors.append(f"{label}[{sample_index}] must have one mount ID per path component")
+                continue
+            try:
+                records = parse_mountinfo(snapshot.mountinfo_text)
+            except (TypeError, ValueError):
+                errors.append(f"{label}[{sample_index}] cannot parse its associated mountinfo")
+                continue
+            for component_index, (component, mount_id) in enumerate(zip(inspection.components, mount_ids)):
+                if not _positive_int(mount_id):
+                    errors.append(f"{label}[{sample_index}][{component_index}] must be a positive integer")
+                    continue
+                try:
+                    expected_mount = resolve_mount(component.path, records)
+                except (TypeError, ValueError):
+                    errors.append(f"{label}[{sample_index}][{component_index}] has no unambiguous mountinfo binding")
+                    continue
+                if mount_id != expected_mount.mount_id:
+                    errors.append(f"{label}[{sample_index}][{component_index}] mount ID does not match mountinfo for {component.path!r}")
 
     profile_gate = compare_repeated_filesystem_profiles(
         host_profiles=envelope.host_filesystem_profiles,

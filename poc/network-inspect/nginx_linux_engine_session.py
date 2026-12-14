@@ -32,7 +32,7 @@ _MAX_STAT_OUTPUT_BYTES = 64 * 1024
 _MAX_MOUNTINFO_OUTPUT_BYTES = 256 * 1024
 _STAT_FORMAT = "%f %u %g %d %i"
 _MOUNTINFO_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMNS1 %s\\n" "$before"; cat "/proc/$$/mountinfo"; printf "\\nSMNS1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
-_STAT_PATH_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMST1 %s\\n" "$before"; stat -c "' + _STAT_FORMAT + '" -- "$1"; printf "SMST1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
+_STAT_PATH_SNAPSHOT_COMMAND = 'set -eu; exec 3< "$1"; before=$(stat -Lc "%d %i" "/proc/self/ns/mnt"); mnt_id=$(sed -n \'s/^mnt_id:[[:space:]]*//p\' "/proc/self/fdinfo/3"); case "$mnt_id" in ""|*[!0-9]*) exit 1;; esac; printf "SMST2 %s %s\\n" "$before" "$mnt_id"; stat -Lc "%f %u %g %d %i" "/proc/self/fd/3"; printf "SMST2-END %s\\n" "$(stat -Lc "%d %i" "/proc/self/ns/mnt")"'
 
 
 @dataclass(frozen=True)

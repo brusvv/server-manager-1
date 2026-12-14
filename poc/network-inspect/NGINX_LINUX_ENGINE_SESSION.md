@@ -7,7 +7,8 @@
 `nginx_linux_engine_session.py` retains one Docker Engine HTTP connection after verifying its Unix-socket peer. It exposes only two container operations:
 
 - `run_stat_version()` — invokes `stat --version`;
-- `run_stat_path(path)` — invokes a fixed GNU-stat metadata command for one normalized absolute path.
+- `run_stat_path(path)` — invokes a fixed GNU-stat metadata command for one normalized absolute path;
+- `run_stat_path_snapshot(path)` — opens the path in a fixed shell operation, reads the descriptor's kernel `mnt_id` from `/proc/self/fdinfo/3`, and obtains GNU-stat metadata through `/proc/self/fd/3`, with mount-namespace identity framing.
 
 There is deliberately no public arbitrary-command method.
 
@@ -19,13 +20,13 @@ All subsequent requests reuse the same HTTPConnection and socket object. The ses
 
 ## Constrained exec protocol
 
-For each stat operation, the session uses the Engine API:
+For each stat operation, the session uses the Engine API. The path snapshot operation uses a fixed script and passes the normalized path as a separate argv element; it does not interpolate the path into shell source.
 
-1. `POST /containers/{id}/exec` with `Cmd` fixed internally to `stat --version` or `stat -c '%f %u %g %d %i' -- PATH`, stdout/stderr attached, and `Tty=false`.
+1. `POST /containers/{id}/exec` with `Cmd` fixed internally to the supported stat or descriptor-snapshot operation, stdout/stderr attached, and `Tty=false`.
 2. `POST /exec/{exec-id}/start` with `Detach=false` and `Tty=false`.
 3. Decode Docker's 8-byte multiplexed stdout/stderr frames.
 4. `GET /exec/{exec-id}/json`; require `Running=false` and a valid zero exit code.
-5. Reject stderr on successful stat, malformed frames, invalid exec IDs, nonzero exits, oversized output, unbounded HTTP bodies, or a connection that closes.
+5. Reject stderr on successful stat, malformed frames, invalid exec IDs, nonzero exits, missing/malformed mount IDs, oversized output, unbounded HTTP bodies, or a connection that closes.
 
 The path is passed as one argv element after `--`; no shell is invoked.
 

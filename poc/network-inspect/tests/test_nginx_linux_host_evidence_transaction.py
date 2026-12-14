@@ -80,7 +80,8 @@ class FakeSession:
         device, inode = self.walk_namespace_results.pop(0)
         if not result.valid:
             return result
-        output = f"SMST1 {device} {inode}\n".encode() + result.stdout + f"SMST1-END {device} {inode}\n".encode()
+        mount_id = 41 if path == "/etc/nginx" or path.startswith("/etc/nginx/") else 1
+        output = f"SMST2 {device} {inode} {mount_id}\n".encode() + result.stdout + f"SMST2-END {device} {inode}\n".encode()
         return EngineExecResult(True, 0, output, b"", ())
 
     def run_mountinfo_snapshot(self):
@@ -273,8 +274,8 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_blocks_host_identity_drift_between_samples(self):
         results = [
-            FilesystemCollectionResult(True, _inspection(HOST_PATH), ()),
-            FilesystemCollectionResult(True, _inspection(HOST_PATH, 100), ()),
+            FilesystemCollectionResult(True, _inspection(HOST_PATH), (), (1, 1, 36, 36, 36)),
+            FilesystemCollectionResult(True, _inspection(HOST_PATH, 100), (), (1, 1, 36, 36, 36)),
         ]
         result, session, _, host_calls = _run(host_results=results)
         self.assertFalse(result.valid)

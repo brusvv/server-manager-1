@@ -272,7 +272,7 @@ class TestVerifiedEngineSession(unittest.TestCase):
         opened.session.close()
 
     def test_reads_stat_path_snapshot_with_fixed_command(self):
-        payload = b"SMST1 8 4026531840\n81a4 0 0 8 123\nSMST1-END 8 4026531840\n"
+        payload = b"SMST2 8 4026531840 41\n81a4 0 0 8 123\nSMST2-END 8 4026531840\n"
         opened, _, connection = _run(extra_responses=_exec_responses(stdout=payload))
         self.assertTrue(opened.valid, opened.diagnostics)
         result = opened.session.run_stat_path_snapshot("/etc/nginx/stream.conf")
@@ -281,11 +281,13 @@ class TestVerifiedEngineSession(unittest.TestCase):
         command = json.loads(connection.requests[3][2])["Cmd"]
         self.assertEqual(command[:2], ["sh", "-c"])
         self.assertEqual(command[-1], "/etc/nginx/stream.conf")
-        self.assertIn("/proc/" + chr(36) + chr(36) + "/ns/mnt", command[2])
+        self.assertIn("/proc/self/ns/mnt", command[2])
+        self.assertIn("/proc/self/fdinfo/3", command[2])
+        self.assertIn("mnt_id:", command[2])
         opened.session.close()
 
     def test_stat_path_snapshot_accepts_root_component(self):
-        payload = b"SMST1 8 4026531840\n41ed 0 0 8 2\nSMST1-END 8 4026531840\n"
+        payload = b"SMST2 8 4026531840 1\n41ed 0 0 8 2\nSMST2-END 8 4026531840\n"
         opened, _, connection = _run(extra_responses=_exec_responses(stdout=payload))
         self.assertTrue(opened.valid, opened.diagnostics)
         result = opened.session.run_stat_path_snapshot("/")

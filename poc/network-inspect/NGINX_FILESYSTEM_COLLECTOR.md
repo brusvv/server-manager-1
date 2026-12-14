@@ -8,11 +8,13 @@
 
 - Opens `/` and each parent component with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`.
 - Obtains directory metadata from the opened descriptor using `fstat`.
-- Obtains leaf metadata using descriptor-relative `stat(..., follow_symlinks=False)`.
+- Opens the leaf with `O_PATH | O_NOFOLLOW`, then obtains metadata with `fstat` on that exact descriptor.
+- Reads the kernel-provided `mnt_id` from `/proc/self/fdinfo/<fd>` for every opened component; missing, malformed, or non-positive IDs fail closed.
+- Returns one mount ID per path component, aligned with the filesystem inspection.
 - Closes all opened descriptors in reverse order.
 - Passes the complete observation chain to `inspect_path_evidence`.
 
-A symlink parent cannot be traversed because opening that component with `O_NOFOLLOW` fails. A symlink leaf is observed without following it and rejected by the pure inspector. Unsupported platforms or missing descriptor-relative capabilities fail closed.
+A symlink parent cannot be traversed because opening that component with `O_NOFOLLOW` fails. A symlink leaf is observed without following it and rejected by the pure inspector. Unsupported platforms, missing `O_PATH`, or unavailable fdinfo mount IDs fail closed.
 
 ## Scope and limitations
 

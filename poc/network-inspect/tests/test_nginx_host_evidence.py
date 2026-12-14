@@ -51,7 +51,7 @@ def _filesystem(path, inode_delta=0):
 
 def _request(**changes):
     values = {
-        "protocol_version": 7,
+        "protocol_version": 8,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "expected_host_id": HOST_ID,
@@ -66,7 +66,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 7,
+        "protocol_version": 8,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -92,8 +92,8 @@ def _envelope(**changes):
         "container_filesystem_inspection": _filesystem(RUNTIME_PATH),
         "host_filesystem_samples": (_filesystem(HOST_PATH), _filesystem(HOST_PATH)),
         "container_filesystem_samples": (_filesystem(RUNTIME_PATH), _filesystem(RUNTIME_PATH)),
-        "host_filesystem_profiles": (_profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
-        "container_filesystem_profiles": (_profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
+        "host_filesystem_profiles": (_profile(HOST_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
+        "container_filesystem_profiles": (_profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
         "host_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 2,
         "host_mountinfo_before_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
@@ -102,6 +102,8 @@ def _envelope(**changes):
         "container_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
         "host_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 4,
+        "host_mount_id_samples": ((1, 36, 36, 36),) * 2,
+        "container_mount_id_samples": ((1, 1, 41, 41, 41),) * 4,
         "collection_started_monotonic_ns": 100,
         "collection_finished_monotonic_ns": 200,
     }
@@ -280,6 +282,15 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertTrue(any("container_mountinfo sample 1 namespace identity changed" in item for item in result.diagnostics))
 
+    def test_host_component_mount_id_must_match_mountinfo(self):
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mount_id_samples=((1, 35, 36, 36),) * 2))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("mount ID does not match mountinfo" in item for item in result.diagnostics))
+
+    def test_container_mount_id_samples_must_cover_both_walks(self):
+        result = validate_host_evidence_envelope(_request(), _envelope(container_mount_id_samples=((1, 1, 41, 41, 41),) * 2))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("exactly 4 component-aligned mount ID samples" in item for item in result.diagnostics))
     def test_namespace_identity_drift_is_rejected(self):
         values = (MountNamespaceIdentity(8, 4026531840), MountNamespaceIdentity(8, 4026531842))
         result = validate_host_evidence_envelope(_request(), _envelope(host_mount_namespace_samples=values))
