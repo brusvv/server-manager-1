@@ -84,14 +84,15 @@ def _frame(stream_type, payload):
     return bytes([stream_type, 0, 0, 0]) + struct.pack(">I", len(payload)) + payload
 
 
-def _open_responses():
+def _open_responses(inspect_data=None):
+    if inspect_data is None:
+        inspect_data = {"Id": CONTAINER_ID, "State": {"Running": True, "Pid": 9876},
+                        "Mounts": [{"Type": "bind", "Source": "/opt/nginx",
+                                    "Destination": "/etc/nginx", "RW": False}]}
     return [
         FakeResponse({"ApiVersion": "1.47", "Version": "28.0.1"}),
         FakeResponse({"ID": "engine-123"}),
-        FakeResponse({"Id": CONTAINER_ID, "Mounts": [{
-            "Type": "bind", "Source": "/opt/nginx",
-            "Destination": "/etc/nginx", "RW": False,
-        }]}),
+        FakeResponse(inspect_data),
     ]
 
 
@@ -107,7 +108,7 @@ def _exec_responses(stdout=b"", *, stderr=b"", exit_code=0, exec_id=EXEC_ID,
     ]
 
 
-def _run(*, extra_responses=(), snapshots=None, path_stats=None, collector_uid=0):
+def _run(*, extra_responses=(), snapshots=None, path_stats=None, collector_uid=0, inspect_data=None):
     peer = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
                            "dockerd", "/usr/bin/dockerd",
                            "0::/system.slice/docker.service", _PID_NS_ID)
@@ -116,7 +117,7 @@ def _run(*, extra_responses=(), snapshots=None, path_stats=None, collector_uid=0
                              st_dev=8, st_ino=99)
     stats = iter(path_stats if path_stats is not None else (before, before))
     fake_socket = FakeSocket(struct.pack("3i", peer.pid, 0, 0))
-    fake_connection = FakeHTTPConnection(_open_responses() + list(extra_responses))
+    fake_connection = FakeHTTPConnection(_open_responses(inspect_data) + list(extra_responses))
     opened = open_verified_engine_session(
         SOCKET_PATH, CONTAINER_ID,
         socket_factory=lambda *_args: fake_socket,
@@ -175,6 +176,85 @@ class TestVerifiedEngineSession(unittest.TestCase):
                          ["stat", "-c", "%f %u %g %d %i", "--", "/etc/nginx/stream.d/managed.conf"])
         self.assertEqual(session.close(), ())
         self.assertTrue(connection.closed)
+
+    def test_initial_inspect_pins_exact_container_process_identity(self):
+        opened, _, _ = _run()
+        self.assertTrue(opened.valid, opened.diagnostics)
+        self.assertEqual(opened.session.container_process_identity.container_id, CONTAINER_ID)
+        self.assertIs(opened.session.container_process_identity.running, True)
+        self.assertEqual(opened.session.container_process_identity.pid, 9876)
+        self.assertEqual(len(opened.session.container_process_identity.mounts), 1)
+        self.assertEqual(opened.session.close(), ())
+
+    def test_initial_inspect_rejects_invalid_process_state_fields(self):
+        base_mounts = [{"Type": "bind", "Source": "/opt/nginx", "Destination": "/etc/nginx", "RW": False}]
+        invalid_states = [
+            {"Running": False, "Pid": 9876}, {"Running": 1, "Pid": 9876},
+            {"Running": True, "Pid": True}, {"Running": True, "Pid": 0},
+            {"Running": True, "Pid": -1}, {"Running": True, "Pid": 1.5},
+            {"Running": True, "Pid": "9876"}, {"Running": True, "Pid": None},
+            {"Running": True},
+        ]
+        for state in invalid_states:
+            with self.subTest(state=state):
+                opened, fake_socket, connection = _run(
+                    inspect_data={"Id": CONTAINER_ID, "State": state, "Mounts": base_mounts}
+                )
+                self.assertFalse(opened.valid)
+                self.assertIsNone(opened.session)
+                self.assertTrue(fake_socket.closed)
+                self.assertEqual(len(connection.requests), 3)
+
+    def test_initial_inspect_rejects_missing_state_or_wrong_id(self):
+        cases = [
+            {"Id": CONTAINER_ID, "Mounts": []},
+            {"Id": "b" * 64, "State": {"Running": True, "Pid": 9876}, "Mounts": []},
+            {"Id": CONTAINER_ID, "State": [], "Mounts": []},
+        ]
+        for data in cases:
+            with self.subTest(data=data):
+                opened, _, _ = _run(inspect_data=data)
+                self.assertFalse(opened.valid)
+                self.assertIsNone(opened.session)
+
+    def test_same_session_reinspection_accepts_unchanged_process_and_mounts(self):
+        mounts = [{"Type": "bind", "Source": "/opt/nginx", "Destination": "/etc/nginx", "RW": False}]
+        extra = [FakeResponse({"Id": CONTAINER_ID, "State": {"Running": True, "Pid": 9876}, "Mounts": mounts})]
+        opened, _, connection = _run(extra_responses=extra)
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.reinspect_container_process()
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(result.identity.pid, 9876)
+        self.assertEqual(connection.requests[3][0:2], ("GET", "/v1.47/containers/" + CONTAINER_ID + "/json"))
+        self.assertEqual(opened.session.close(), ())
+
+    def test_same_session_reinspection_rejects_pid_running_id_and_mount_drift(self):
+        base_mounts = [{"Type": "bind", "Source": "/opt/nginx", "Destination": "/etc/nginx", "RW": False}]
+        changed_mounts = [{"Type": "bind", "Source": "/opt/other", "Destination": "/etc/nginx", "RW": False}]
+        changed = [
+            {"Id": CONTAINER_ID, "State": {"Running": True, "Pid": 9999}, "Mounts": base_mounts},
+            {"Id": CONTAINER_ID, "State": {"Running": False, "Pid": 9876}, "Mounts": base_mounts},
+            {"Id": CONTAINER_ID, "State": {"Running": True, "Pid": 9876}, "Mounts": changed_mounts},
+            {"Id": "b" * 64, "State": {"Running": True, "Pid": 9876}, "Mounts": base_mounts},
+        ]
+        for data in changed:
+            with self.subTest(data=data):
+                opened, _, _ = _run(extra_responses=[FakeResponse(data)])
+                self.assertTrue(opened.valid, opened.diagnostics)
+                result = opened.session.reinspect_container_process()
+                self.assertFalse(result.valid)
+                self.assertIsNone(result.identity)
+                self.assertTrue(any("failed closed" in item for item in result.diagnostics))
+                opened.session.close()
+
+    def test_same_session_reinspection_rejects_malformed_pid(self):
+        extra = [FakeResponse({"Id": CONTAINER_ID, "State": {"Running": True, "Pid": True}, "Mounts": []})]
+        opened, _, _ = _run(extra_responses=extra)
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.reinspect_container_process()
+        self.assertFalse(result.valid)
+        self.assertTrue(any("positive integer" in item for item in result.diagnostics))
+        opened.session.close()
 
     def test_rejects_arbitrary_or_invalid_stat_path(self):
         opened, _, connection = _run()
