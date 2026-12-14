@@ -69,6 +69,11 @@ class VerifiedContainerRoot:
             if not inspected.valid:
                 raise ValueError("same-session container reinspection failed: " + "; ".join(inspected.diagnostics))
             self.process_root.revalidate()
+            engine_mount_namespace_after = _parse_mount_namespace_identity(
+                self.session.run_mount_namespace_identity()
+            )
+            if engine_mount_namespace_after != self.process_root.mount_namespace_identity:
+                raise ValueError("container process mount namespace changed during revalidation")
             return ContainerRootRevalidationResult(True, ())
         except Exception as exc:
             errors.append(f"container root revalidation failed closed ({type(exc).__name__}): {exc}")
@@ -121,6 +126,11 @@ def open_verified_container_root(
         if not inspected.valid:
             raise ValueError("same-session container reinspection failed: " + "; ".join(inspected.diagnostics))
         process_root.revalidate()
+        engine_mount_namespace_after = _parse_mount_namespace_identity(
+            session.run_mount_namespace_identity()
+        )
+        if engine_mount_namespace_after != process_root.mount_namespace_identity:
+            raise ValueError("container process mount namespace changed during acquisition")
         return ContainerRootOpenResult(True, VerifiedContainerRoot(session, process_root), ())
     except Exception as exc:
         if process_root is not None:

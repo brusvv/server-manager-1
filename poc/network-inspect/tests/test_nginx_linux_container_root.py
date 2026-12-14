@@ -73,7 +73,7 @@ class TestVerifiedContainerRoot(unittest.TestCase):
 
     def test_revalidation_closes_handle_on_mount_namespace_drift(self):
         device, inode = FakeSession._current_mount_identity()
-        session = FakeSession(reinspection_sequence=[(device, inode)] + [(device, inode + 1)] * 7)
+        session = FakeSession(reinspection_sequence=[(device, inode)] * 3 + [(device, inode + 1)] * 5)
         result = open_verified_container_root(session)
         self.assertTrue(result.valid, result.diagnostics)
         checked = result.container_root.revalidate()
