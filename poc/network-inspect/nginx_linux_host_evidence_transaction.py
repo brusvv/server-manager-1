@@ -102,7 +102,6 @@ def collect_local_host_evidence_transaction(
     session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
     session_kwargs: dict[str, Any] | None = None,
     host_collector: Callable[..., FilesystemCollectionResult] = collect_path_evidence,
-    host_mountinfo_reader: Callable[[], str] = read_host_mountinfo,
     host_mountinfo_snapshot_reader: Callable[[], HostMountInfoSnapshot] = read_host_mountinfo_snapshot,
 ) -> HostEvidenceTransactionResult:
     """Collect container and host metadata while one verified Engine session stays open.
