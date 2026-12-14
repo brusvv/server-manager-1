@@ -10,7 +10,7 @@ from nginx_filesystem_collector import FilesystemCollectionResult
 from nginx_host_evidence import EnginePeerIdentity, MountNamespaceIdentity
 from nginx_linux_engine_api import EngineAPIResult, EngineMount
 from nginx_linux_engine_session import EngineExecResult, EngineSessionOpenResult
-from nginx_linux_host_evidence_transaction import collect_local_host_evidence_transaction
+from nginx_linux_host_evidence_transaction import collect_local_host_evidence_transaction, _parse_container_mountinfo_snapshot
 from nginx_linux_mountinfo_collector import HostMountInfoSnapshot
 
 CONTAINER_ID = "a" * 64
@@ -142,6 +142,15 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
 
 
 class TestLocalHostEvidenceTransaction(unittest.TestCase):
+    def test_container_snapshot_parser_rejects_namespace_identity_drift(self):
+        payload = b"SMNS1 8 4026531840\n1 0 8:1 / / rw - ext4 /dev/vda1 rw\n\nSMNS1-END 8 4026531841\n"
+        with self.assertRaisesRegex(ValueError, "namespace identity changed"):
+            _parse_container_mountinfo_snapshot(payload)
+
+    def test_container_snapshot_parser_rejects_bad_framing(self):
+        with self.assertRaisesRegex(ValueError, "framing"):
+            _parse_container_mountinfo_snapshot(b"8 4026531840\\nmountinfo")
+
     def test_builds_valid_envelope_from_one_open_engine_session(self):
         result, session, opener_calls, host_calls = _run()
         self.assertTrue(result.valid, result.diagnostics)

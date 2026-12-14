@@ -66,7 +66,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 4,
+        "protocol_version": 5,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -231,6 +231,18 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("engine_id must be a non-empty string", result.diagnostics)
 
+
+    def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("namespace identity does not match" in item for item in result.diagnostics))
+
+    def test_mountinfo_snapshot_content_must_reproduce_profile(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("does not reproduce its filesystem profile" in item for item in result.diagnostics))
 
     def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
         snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
