@@ -41,7 +41,7 @@ def _filesystem(path, inode_delta=0):
             "uid": 0,
             "gid": 0,
             "device": 2049,
-            "inode": index + 10 + inode_delta,
+            "inode": (22 + inode_delta) if component == path else (20 if component.endswith("/server-manager") else index + 10),
             "is_symlink": False,
         })
     return inspect_path_evidence(path, observations)
