@@ -61,7 +61,7 @@ class FakeSession:
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
-        self.namespace_results = [b"8 4026531840\\n", b"8 4026531840\\n"]
+        self.namespace_results = [b"8 4026531840\n", b"8 4026531840\n"]
         self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n", "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"]
 
     def run_stat_version(self):
@@ -274,7 +274,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertTrue(any("host mount namespace identity changed" in x for x in result.diagnostics))
 
     def test_overlay_container_profile_blocks_envelope(self):
-        overlay = "1 0 0:42 / / rw - overlay overlay rw\\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"
+        overlay = "1 0 0:42 / / rw - overlay overlay rw\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"
         result, session, _, _ = _run(container_mountinfos=[overlay, overlay])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "INDETERMINATE")
@@ -283,7 +283,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_host_mountinfo_device_drift_blocks_envelope(self):
         first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n"
-        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n36 1 8:2 / /opt/nginx rw - ext4 /dev/vdb1 rw"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:2 / /opt/nginx rw - ext4 /dev/vdb1 rw"
         result, session, _, _ = _run(host_mountinfos=[first, second])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")
@@ -292,7 +292,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_container_mountinfo_drift_blocks_envelope(self):
         first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"
-        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw"
         result, session, _, _ = _run(container_mountinfos=[first, second])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")

@@ -258,7 +258,7 @@ class TestVerifiedEngineSession(unittest.TestCase):
 
 
     def test_reads_mount_namespace_identity_with_fixed_read_only_command(self):
-        opened, _, connection = _run(extra_responses=_exec_responses(stdout=b"8 4026531840\\n"))
+        opened, _, connection = _run(extra_responses=_exec_responses(stdout=b"8 4026531840\n"))
         self.assertTrue(opened.valid, opened.diagnostics)
         result = opened.session.run_mount_namespace_identity()
         self.assertTrue(result.valid, result.diagnostics)
