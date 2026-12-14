@@ -296,5 +296,14 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertIsNone(result.envelope)
         self.assertTrue(session.closed)
 
+    def test_container_mountinfo_exec_failure_blocks_envelope(self):
+        session = FakeSession()
+        session.mountinfo_results = []
+        result, session, _, _ = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("container mountinfo sample 1" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
 if __name__ == "__main__":
     unittest.main()

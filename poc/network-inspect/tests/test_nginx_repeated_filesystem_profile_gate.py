@@ -69,5 +69,10 @@ class TestRepeatedFilesystemProfileGate(unittest.TestCase):
         wrong = profile("/etc/other.conf", CONTAINER_MOUNT)
         self.assertEqual(self._run_gate(container=(wrong, wrong)).status, INDETERMINATE)
 
+    def test_filesystem_type_mismatch_blocks(self):
+        xfs = profile(CONTAINER, "41 1 8:1 / /etc/nginx rw - xfs /dev/vda1 rw")
+        result = self._run_gate(container=(xfs, xfs))
+        self.assertEqual(result.status, INDETERMINATE)
+
 if __name__ == "__main__":
     unittest.main()
