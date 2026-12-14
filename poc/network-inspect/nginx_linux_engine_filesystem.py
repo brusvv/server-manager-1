@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect a complete container path chain through one verified Engine session.
+"""Collect a complete container path chain through a verified Engine session.
 
 No Docker CLI is used. Every GNU-stat probe is executed through the same
 peer-verified Unix socket session, and two full metadata walks must match.
@@ -54,11 +54,8 @@ def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None
         return None, f"GNU stat returned malformed metadata for {path!r}"
     try:
         raw_mode, uid, gid, device, inode = (
-            int(fields[0], 16),
-            int(fields[1], 10),
-            int(fields[2], 10),
-            int(fields[3], 10),
-            int(fields[4], 10),
+            int(fields[0], 16), int(fields[1], 10), int(fields[2], 10),
+            int(fields[3], 10), int(fields[4], 10),
         )
     except ValueError:
         return None, f"GNU stat returned non-numeric metadata for {path!r}"
@@ -82,10 +79,7 @@ def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None
     }, None
 
 
-def _collect_once(
-    session: VerifiedEngineSession,
-    path: str,
-) -> tuple[list[dict[str, Any]] | None, tuple[str, ...]]:
+def _collect_once(session: VerifiedEngineSession, path: str):
     observations: list[dict[str, Any]] = []
     for component_path in _path_chain(path):
         result = session.run_stat_path(component_path)
@@ -99,15 +93,11 @@ def _collect_once(
                 result.diagnostics if isinstance(result, EngineExecResult) and result.diagnostics
                 else ("Engine stat exec operation did not complete cleanly with exit code zero and empty stderr",)
             )
-            return None, tuple(
-                f"container filesystem: {item}" for item in diagnostics
-            )
+            return None, tuple(f"container filesystem: {item}" for item in diagnostics)
         observation, error = _parse_stat_output(result.stdout, component_path)
         if error:
             return None, (f"container filesystem: {error}",)
         observations.append(observation)
-        # Never issue a descendant stat after a symlink or non-directory
-        # parent has been observed.
         if observation["is_symlink"]:
             return observations, ()
         if component_path != path and observation["kind"] != "directory":
@@ -127,53 +117,25 @@ def _valid_path(path: object) -> bool:
     )
 
 
-def collect_container_path_over_engine_session(
+def collect_container_path_on_open_engine_session(
     *,
-    socket_path: object,
-    container_id: object,
+    session: VerifiedEngineSession,
     path: object,
     expected_uid: int | None = None,
     expected_gid: int | None = None,
     reject_group_world_writable: bool = True,
-    session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
-    session_kwargs: dict[str, Any] | None = None,
 ) -> EngineFilesystemCollectionResult:
-    """Collect and validate a path using only a single verified Engine session.
-
-    The session is always closed. Close-time peer/socket drift diagnostics
-    invalidate the entire collection, even when both stat walks matched.
-    """
+    """Collect a container path without closing the caller-owned Engine session."""
     if not _valid_path(path):
         return EngineFilesystemCollectionResult(
-            False, None, container_id if isinstance(container_id, str) else None,
-            None, ("path must be a normalized absolute non-root POSIX path without control characters",),
+            False, getattr(session, "engine_result", None),
+            getattr(session, "container_id", None), None,
+            ("path must be a normalized absolute non-root POSIX path without control characters",),
         )
-    try:
-        opened = session_opener(
-            socket_path, container_id, **(session_kwargs or {})
-        )
-    except Exception as exc:
-        return EngineFilesystemCollectionResult(
-            False, None, container_id if isinstance(container_id, str) else None,
-            None, (f"Engine session opener failed closed ({type(exc).__name__})",),
-        )
-    if not isinstance(opened, EngineSessionOpenResult) or not opened.valid or opened.session is None:
-        diagnostics = (
-            opened.diagnostics if isinstance(opened, EngineSessionOpenResult)
-            else ("verified Engine session opener returned an invalid result",)
-        )
-        return EngineFilesystemCollectionResult(
-            False,
-            opened.engine_result if isinstance(opened, EngineSessionOpenResult) else None,
-            container_id if isinstance(container_id, str) else None,
-            None,
-            tuple(f"Engine session: {item}" for item in diagnostics),
-        )
-
-    session = opened.session
-    engine_result = opened.engine_result
-    inspection: FilesystemInspection | None = None
+    engine_result = getattr(session, "engine_result", None)
+    container_id = getattr(session, "container_id", None)
     diagnostics: list[str] = []
+    inspection: FilesystemInspection | None = None
     try:
         version = session.run_stat_version()
         if (
@@ -201,51 +163,80 @@ def collect_container_path_over_engine_session(
             diagnostics.extend(first_errors)
             if first is not None and not diagnostics:
                 first_inspection = inspect_path_evidence(
-                    path, first,
-                    expected_uid=expected_uid,
-                    expected_gid=expected_gid,
+                    path, first, expected_uid=expected_uid, expected_gid=expected_gid,
                     reject_group_world_writable=reject_group_world_writable,
                 )
                 inspection = first_inspection
                 if not first_inspection.valid:
-                    diagnostics.extend(
-                        f"container filesystem: {item}"
-                        for item in first_inspection.diagnostics
-                    )
+                    diagnostics.extend(f"container filesystem: {item}" for item in first_inspection.diagnostics)
             if first is not None and not diagnostics:
                 second, second_errors = _collect_once(session, path)
                 diagnostics.extend(second_errors)
                 if second is not None and not diagnostics:
                     if first != second:
-                        diagnostics.append(
-                            "container filesystem metadata changed between consecutive component walks"
-                        )
+                        diagnostics.append("container filesystem metadata changed between consecutive component walks")
                     else:
                         inspection = inspect_path_evidence(
-                            path, second,
-                            expected_uid=expected_uid,
-                            expected_gid=expected_gid,
+                            path, second, expected_uid=expected_uid, expected_gid=expected_gid,
                             reject_group_world_writable=reject_group_world_writable,
                         )
                         if not inspection.valid:
-                            diagnostics.extend(
-                                f"container filesystem: {item}"
-                                for item in inspection.diagnostics
-                            )
+                            diagnostics.extend(f"container filesystem: {item}" for item in inspection.diagnostics)
     except Exception as exc:
         diagnostics.append(f"container filesystem collection failed closed ({type(exc).__name__})")
-    finally:
-        try:
-            diagnostics.extend(
-                f"Engine session close: {item}" for item in session.close()
-            )
-        except Exception as exc:
-            diagnostics.append(f"Engine session close failed ({type(exc).__name__})")
-
     return EngineFilesystemCollectionResult(
         not diagnostics and inspection is not None and inspection.valid,
-        engine_result,
-        container_id if isinstance(container_id, str) else None,
-        inspection,
-        tuple(diagnostics),
+        engine_result, container_id, inspection, tuple(diagnostics),
+    )
+
+
+def collect_container_path_over_engine_session(
+    *,
+    socket_path: object,
+    container_id: object,
+    path: object,
+    expected_uid: int | None = None,
+    expected_gid: int | None = None,
+    reject_group_world_writable: bool = True,
+    session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
+    session_kwargs: dict[str, Any] | None = None,
+) -> EngineFilesystemCollectionResult:
+    """Open, collect, and close one verified Engine session."""
+    if not _valid_path(path):
+        return EngineFilesystemCollectionResult(
+            False, None, container_id if isinstance(container_id, str) else None,
+            None, ("path must be a normalized absolute non-root POSIX path without control characters",),
+        )
+    try:
+        opened = session_opener(socket_path, container_id, **(session_kwargs or {}))
+    except Exception as exc:
+        return EngineFilesystemCollectionResult(
+            False, None, container_id if isinstance(container_id, str) else None,
+            None, (f"Engine session opener failed closed ({type(exc).__name__})",),
+        )
+    if not isinstance(opened, EngineSessionOpenResult) or not opened.valid or opened.session is None:
+        diagnostics = (
+            opened.diagnostics if isinstance(opened, EngineSessionOpenResult)
+            else ("verified Engine session opener returned an invalid result",)
+        )
+        return EngineFilesystemCollectionResult(
+            False, opened.engine_result if isinstance(opened, EngineSessionOpenResult) else None,
+            container_id if isinstance(container_id, str) else None, None,
+            tuple(f"Engine session: {item}" for item in diagnostics),
+        )
+
+    session = opened.session
+    result = collect_container_path_on_open_engine_session(
+        session=session, path=path, expected_uid=expected_uid, expected_gid=expected_gid,
+        reject_group_world_writable=reject_group_world_writable,
+    )
+    close_errors: tuple[str, ...] = ()
+    try:
+        close_errors = session.close()
+    except Exception as exc:
+        close_errors = (f"Engine session close failed ({type(exc).__name__})",)
+    diagnostics = result.diagnostics + tuple(f"Engine session close: {item}" for item in close_errors)
+    return EngineFilesystemCollectionResult(
+        result.valid and not close_errors, result.engine_result, result.container_id,
+        result.inspection, diagnostics,
     )
