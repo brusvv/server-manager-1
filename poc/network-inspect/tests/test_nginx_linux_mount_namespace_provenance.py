@@ -46,7 +46,7 @@ def _mountinfo_entries(text: str):
         mountpoint = fields[4]
         for encoded, decoded in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
             mountpoint = mountpoint.replace(encoded, decoded)
-        entries.append((mount_id, mountpoint))
+        entries.append((mount_id, mountpoint, tuple(fields[6:separator])))
     return entries
 
 
@@ -177,25 +177,45 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                 )
                 opened.append(probe_fd)
 
+                root_mount_id = _fdinfo_mount_id(handle.root_fd)
                 ordinary_mount_id = _fdinfo_mount_id(probe_fd)
-                target_entries = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
+                target_entries_before = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
                 collector_entries = _mountinfo_entries(read_host_mountinfo())
+                target_entries_after = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
 
-                target_matches = [entry for entry in target_entries if entry[0] == ordinary_mount_id]
+                target_mountpoint = os.path.join(temporary, "target")
+                target_matches = [entry for entry in target_entries_before if entry[0] == ordinary_mount_id]
                 self.assertEqual(
                     len(target_matches), 1,
                     f"fdinfo mnt_id={ordinary_mount_id} did not resolve exactly once in target mountinfo",
                 )
-                target_mountpoint = os.path.join(temporary, "target")
                 self.assertEqual(
                     target_matches[0][1], target_mountpoint,
                     "descriptor mnt_id resolved to an unexpected target mountpoint",
                 )
+                root_matches = [entry for entry in target_entries_before if entry[0] == root_mount_id]
+                self.assertEqual(
+                    len(root_matches), 1,
+                    f"root fdinfo mnt_id={root_mount_id} did not resolve exactly once in target mountinfo",
+                )
+                self.assertEqual(root_matches[0][1], "/")
+                stable_ids = {root_mount_id, ordinary_mount_id}
+                before_by_id = {entry[0]: entry[1:] for entry in target_entries_before if entry[0] in stable_ids}
+                after_by_id = {entry[0]: entry[1:] for entry in target_entries_after if entry[0] in stable_ids}
+                self.assertEqual(before_by_id, after_by_id, "target mountinfo changed during the descriptor probe")
                 self.assertFalse(
                     any(entry[1] == target_mountpoint for entry in collector_entries),
                     "collector namespace unexpectedly contains the child-only bind mountpoint",
                 )
                 self.assertTrue(handle.revalidate())
+                print(
+                    "MOUNT_NS_PROVENANCE "
+                    f"kernel={platform.release()} arch={platform.machine()} "
+                    f"collector_ns={(collector_ns.st_dev, collector_ns.st_ino)} "
+                    f"target_ns={handle.mount_namespace_identity} "
+                    f"root_mnt_id={root_mount_id} bind_mnt_id={ordinary_mount_id} "
+                    f"root_optional_fields={root_matches[0][2]}"
+                )
             finally:
                 for descriptor in reversed(opened):
                     try:
