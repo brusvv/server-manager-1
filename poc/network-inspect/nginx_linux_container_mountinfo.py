@@ -255,6 +255,14 @@ def bind_container_mountinfo(
         snapshot = parse_engine_mountinfo_snapshot(snapshot_result.stdout)
         if snapshot.namespace_identity != expected_namespace:
             raise ContainerMountInfoError("Engine mountinfo namespace differs from the pinned container process")
+        collector_namespace_after_stat = os_api.stat(proc_root + "/self/ns/mnt")
+        collector_namespace_after = _identity(
+            collector_namespace_after_stat.st_dev,
+            collector_namespace_after_stat.st_ino,
+            "collector-after",
+        )
+        if collector_namespace_after != collector_namespace:
+            raise ContainerMountInfoError("collector mount namespace changed during Engine mountinfo binding")
 
         by_id = {entry.mount_id: entry for entry in snapshot.entries}
         observations: list[BoundMountObservation] = []
@@ -272,6 +280,12 @@ def bind_container_mountinfo(
         boundaries = getattr(collection, "mount_boundaries", None)
         if not isinstance(boundaries, tuple):
             raise ContainerMountInfoError("PR #52 mount boundary collection is malformed")
+        expected_boundaries: list[tuple[str, str, int, int]] = []
+        for index in range(1, len(observations)):
+            parent = observations[index - 1]
+            child = observations[index]
+            if parent.mount_id != child.mount_id:
+                expected_boundaries.append((parent.path, child.path, parent.mount_id, child.mount_id))
         boundary_records: list[tuple[str, str, int, int]] = []
         for boundary in boundaries:
             parent_id = getattr(boundary, "parent_mount_id", None)
@@ -281,6 +295,8 @@ def bind_container_mountinfo(
             if parent_id not in by_id or component_id not in by_id:
                 raise ContainerMountInfoError("mount boundary references an ID absent from Engine mountinfo")
             boundary_records.append((parent_path, component_path, parent_id, component_id))
+        if tuple(boundary_records) != tuple(expected_boundaries):
+            raise ContainerMountInfoError("PR #52 mount boundary records do not match adjacent descriptor observations")
 
         revalidation = container_root.revalidate()
         if getattr(revalidation, "valid", None) is not True:
