@@ -33,7 +33,7 @@ class FakeSession(VerifiedEngineSession):
 
     def run_mount_namespace_identity(self):
         device, inode = self.mount_results.pop(0)
-        return EngineExecResult(True, 0, f"{device} {inode}\\n".encode(), b"", ())
+        return EngineExecResult(True, 0, f"{device} {inode}\n".encode(), b"", ())
 
     def reinspect_container_process(self):
         self.reinspection_calls += 1
