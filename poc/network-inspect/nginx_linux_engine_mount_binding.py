@@ -66,16 +66,22 @@ def bind_engine_mount_to_expected_paths(
             errors.append("Engine peer PID is invalid")
         if isinstance(peer.start_time_ticks, bool) or not isinstance(peer.start_time_ticks, int) or peer.start_time_ticks <= 0:
             errors.append("Engine peer start time is invalid")
-        if peer.effective_uid != 0:
+        if isinstance(peer.effective_uid, bool) or not isinstance(peer.effective_uid, int) or peer.effective_uid != 0:
             errors.append("Engine peer is not rootful")
-        if peer.executable_path not in SUPPORTED_DOCKER_EXECUTABLES:
+        if isinstance(peer.effective_gid, bool) or not isinstance(peer.effective_gid, int) or peer.effective_gid < 0:
+            errors.append("Engine peer effective GID is invalid")
+        if not isinstance(peer.executable_path, str) or peer.executable_path not in SUPPORTED_DOCKER_EXECUTABLES:
             errors.append("Engine peer executable is outside the supported allowlist")
     if errors:
         return EngineMountBindingResult(False, None, tuple(errors))
 
+    if not isinstance(engine_result.mounts, tuple):
+        return EngineMountBindingResult(False, None,
+                                        ("Engine API mounts must be an immutable tuple",))
     mounts = []
     for index, mount in enumerate(engine_result.mounts):
-        if not hasattr(mount, "mount_type") or not hasattr(mount, "source") or not hasattr(mount, "destination") or not hasattr(mount, "read_write"):
+        from nginx_linux_engine_api import EngineMount
+        if not isinstance(mount, EngineMount):
             return EngineMountBindingResult(False, None,
                                             (f"Engine mount record {index} has an unsupported shape",))
         mounts.append({
