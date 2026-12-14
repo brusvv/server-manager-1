@@ -274,7 +274,7 @@ class TestVerifiedEngineSession(unittest.TestCase):
         self.assertTrue(opened.valid, opened.diagnostics)
         result = opened.session.run_mountinfo()
         self.assertFalse(result.valid)
-        self.assertTrue(any("size limit" in item for item in result.diagnostics))
+        self.assertTrue(any("exceeds limit" in item for item in result.diagnostics))
         opened.session.close()
 
 if __name__ == "__main__":
