@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nginx_filesystem_inspector import FilesystemInspection, inspect_path_evidence
+from nginx_statx_mount_id import get_unique_mount_id
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class FilesystemCollectionResult:
     inspection: FilesystemInspection | None
     diagnostics: tuple[str, ...]
     mount_ids: tuple[int, ...] = ()
+    unique_mount_ids: tuple[int, ...] = ()
 
 
 def _kind(mode: int) -> str:
@@ -71,6 +73,7 @@ def collect_path_evidence(
     expected_gid: int | None = None,
     reject_group_world_writable: bool = True,
     os_api: Any = os,
+    unique_mount_id_probe: Any = get_unique_mount_id,
 ) -> FilesystemCollectionResult:
     """Collect and validate a path's metadata without following symlinks.
 
@@ -110,11 +113,13 @@ def collect_path_evidence(
     descriptors: list[int] = []
     observations: list[dict[str, Any]] = []
     mount_ids: list[int] = []
+    unique_mount_ids: list[int] = []
     try:
         root_fd = os_api.open("/", flags)
         descriptors.append(root_fd)
         observations.append(_observation("/", os_api.fstat(root_fd)))
         mount_ids.append(_mount_id_for_fd(root_fd, os_api=os_api))
+        unique_mount_ids.append(unique_mount_id_probe(root_fd))
 
         parts = path.strip("/").split("/")
         current_fd = root_fd
@@ -125,6 +130,7 @@ def collect_path_evidence(
             descriptors.append(child_fd)
             observations.append(_observation(current_path, os_api.fstat(child_fd)))
             mount_ids.append(_mount_id_for_fd(child_fd, os_api=os_api))
+            unique_mount_ids.append(unique_mount_id_probe(child_fd))
             current_fd = child_fd
 
         leaf_name = parts[-1]
@@ -134,6 +140,7 @@ def collect_path_evidence(
         leaf_metadata = os_api.fstat(leaf_fd)
         observations.append(_observation(leaf_path, leaf_metadata))
         mount_ids.append(_mount_id_for_fd(leaf_fd, os_api=os_api))
+        unique_mount_ids.append(unique_mount_id_probe(leaf_fd))
     except (OSError, TypeError, NotImplementedError) as exc:
         return FilesystemCollectionResult(
             False, None,
@@ -154,5 +161,5 @@ def collect_path_evidence(
         reject_group_world_writable=reject_group_world_writable,
     )
     return FilesystemCollectionResult(
-        inspection.valid, inspection, inspection.diagnostics, tuple(mount_ids)
+        inspection.valid, inspection, inspection.diagnostics, tuple(mount_ids), tuple(unique_mount_ids)
     )
