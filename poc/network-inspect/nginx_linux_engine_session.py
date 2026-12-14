@@ -53,6 +53,39 @@ class EngineSessionOpenResult:
     diagnostics: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ContainerProcessIdentity:
+    container_id: str
+    running: bool
+    pid: int
+    mounts: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class ContainerProcessRevalidationResult:
+    valid: bool
+    identity: ContainerProcessIdentity | None
+    diagnostics: tuple[str, ...]
+
+
+def _container_process_identity(data: object, expected_container_id: str) -> ContainerProcessIdentity:
+    if not isinstance(data, dict):
+        raise ValueError("container inspect response must be a JSON object")
+    if data.get("Id") != expected_container_id:
+        raise ValueError("Engine returned a different or malformed container ID")
+    state = data.get("State")
+    if not isinstance(state, dict):
+        raise ValueError("container inspect State must be an object")
+    running = state.get("Running")
+    if running is not True:
+        raise ValueError("container State.Running must be exactly true")
+    pid = state.get("Pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ValueError("container State.Pid must be a positive integer")
+    mounts = _validate_mounts(data.get("Mounts"))
+    return ContainerProcessIdentity(expected_container_id, running, pid, mounts)
+
+
 def _decode_multiplexed_stream(payload: bytes, *, max_bytes: int = _MAX_STAT_OUTPUT_BYTES) -> tuple[bytes, bytes]:
     """Decode Docker's 8-byte framed stdout/stderr stream (TTY=false)."""
     if not isinstance(payload, bytes):
@@ -102,6 +135,7 @@ class VerifiedEngineSession:
         lstat_fn: Callable[[str], Any],
         engine_result: EngineAPIResult,
         peer_pid_namespace_identity: tuple[int, int],
+        container_process_identity: ContainerProcessIdentity,
     ) -> None:
         self.socket_path = socket_path
         self.container_id = container_id
@@ -116,6 +150,7 @@ class VerifiedEngineSession:
         self.lstat_fn = lstat_fn
         self.engine_result = engine_result
         self.peer_pid_namespace_identity = peer_pid_namespace_identity
+        self.container_process_identity = container_process_identity
         self.closed = False
 
     def _request(
@@ -228,6 +263,30 @@ class VerifiedEngineSession:
             return EngineExecResult(
                 False, None, b"", b"",
                 (f"read-only {operation} exec failed closed ({type(exc).__name__})",),
+            )
+
+    def reinspect_container_process(self) -> ContainerProcessRevalidationResult:
+        """Re-inspect the exact container on this socket and reject identity drift."""
+        try:
+            current_data = self._request_json(
+                "GET",
+                f"/v{self.engine_result.api_version}/containers/{self.container_id}/json",
+            )
+            current = _container_process_identity(current_data, self.container_id)
+            if current != self.container_process_identity:
+                raise ValueError(
+                    "container identity drifted: ID, Running, PID, or mounts changed"
+                )
+            return ContainerProcessRevalidationResult(True, current, ())
+        except (OSError, ValueError, TypeError, http.client.HTTPException) as exc:
+            return ContainerProcessRevalidationResult(
+                False, None,
+                (f"same-session container reinspection failed closed ({type(exc).__name__}): {exc}",),
+            )
+        except Exception as exc:
+            return ContainerProcessRevalidationResult(
+                False, None,
+                (f"same-session container reinspection failed closed ({type(exc).__name__})",),
             )
 
     def run_stat_version(self) -> EngineExecResult:
@@ -404,9 +463,10 @@ def open_verified_engine_session(
             connection, prefix + "/containers/" + container_id + "/json",
             json_response=True, max_bytes=_MAX_RESPONSE_BYTES,
         )
-        if not isinstance(container_data, dict) or container_data.get("Id") != container_id:
-            raise ValueError("Engine returned a different or malformed container ID")
-        mounts = _validate_mounts(container_data.get("Mounts"))
+        container_process_identity = _container_process_identity(
+            container_data, container_id
+        )
+        mounts = container_process_identity.mounts
         engine_result = EngineAPIResult(
             True, path, peer_identity, engine_id, api_version, engine_version,
             container_id, mounts, (),
@@ -419,6 +479,7 @@ def open_verified_engine_session(
             proc_reader=proc_reader, lstat_fn=lstat_fn,
             engine_result=engine_result,
             peer_pid_namespace_identity=collector_pid_namespace_identity,
+            container_process_identity=container_process_identity,
         )
         return EngineSessionOpenResult(True, session, engine_result, ())
     except (OSError, ValueError, TypeError, struct.error, http.client.HTTPException) as exc:
