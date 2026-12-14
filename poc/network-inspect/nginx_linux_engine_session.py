@@ -136,6 +136,7 @@ class VerifiedEngineSession:
         engine_result: EngineAPIResult,
         peer_pid_namespace_identity: tuple[int, int],
         container_process_identity: ContainerProcessIdentity,
+        proc_root: str,
     ) -> None:
         self.socket_path = socket_path
         self.container_id = container_id
@@ -151,6 +152,7 @@ class VerifiedEngineSession:
         self.engine_result = engine_result
         self.peer_pid_namespace_identity = peer_pid_namespace_identity
         self.container_process_identity = container_process_identity
+        self.proc_root = proc_root
         self.closed = False
 
     def _request(
@@ -480,6 +482,7 @@ def open_verified_engine_session(
             engine_result=engine_result,
             peer_pid_namespace_identity=collector_pid_namespace_identity,
             container_process_identity=container_process_identity,
+            proc_root=proc_root,
         )
         return EngineSessionOpenResult(True, session, engine_result, ())
     except (OSError, ValueError, TypeError, struct.error, http.client.HTTPException) as exc:
