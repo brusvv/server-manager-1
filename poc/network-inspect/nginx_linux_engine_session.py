@@ -30,9 +30,9 @@ _EXEC_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_STAT_OUTPUT_BYTES = 64 * 1024
 _MAX_MOUNTINFO_OUTPUT_BYTES = 256 * 1024
+_STAT_FORMAT = "%f %u %g %d %i"
 _MOUNTINFO_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMNS1 %s\\n" "$before"; cat "/proc/$$/mountinfo"; printf "\\nSMNS1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
 _STAT_PATH_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMST1 %s\\n" "$before"; stat -c "' + _STAT_FORMAT + '" -- "$1"; printf "\\nSMST1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
-_STAT_FORMAT = "%f %u %g %d %i"
 
 
 @dataclass(frozen=True)
