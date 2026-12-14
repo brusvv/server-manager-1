@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Collect a complete container path chain through one verified Engine session.
+
+No Docker CLI is used. Every GNU-stat probe is executed through the same
+peer-verified Unix socket session, and two full metadata walks must match.
+"""
+from __future__ import annotations
+
+import posixpath
+import stat
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from nginx_filesystem_inspector import FilesystemInspection, inspect_path_evidence
+from nginx_linux_engine_api import EngineAPIResult
+from nginx_linux_engine_session import (
+    EngineExecResult,
+    EngineSessionOpenResult,
+    VerifiedEngineSession,
+    open_verified_engine_session,
+)
+
+_STAT_VERSION_PREFIX = "stat (GNU coreutils)"
+
+
+@dataclass(frozen=True)
+class EngineFilesystemCollectionResult:
+    valid: bool
+    engine_result: EngineAPIResult | None
+    container_id: str | None
+    inspection: FilesystemInspection | None
+    diagnostics: tuple[str, ...]
+
+
+def _path_chain(path: str) -> tuple[str, ...]:
+    parts = path.strip("/").split("/")
+    return ("/",) + tuple(
+        "/" + "/".join(parts[:index]) for index in range(1, len(parts) + 1)
+    )
+
+
+def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None, str | None]:
+    if not isinstance(stdout, bytes):
+        return None, f"GNU stat returned non-byte output for {path!r}"
+    try:
+        text = stdout.decode("ascii")
+    except UnicodeDecodeError:
+        return None, f"GNU stat returned non-ASCII metadata for {path!r}"
+    lines = text.splitlines()
+    if len(lines) != 1:
+        return None, f"GNU stat must return exactly one metadata line for {path!r}"
+    fields = lines[0].split()
+    if len(fields) != 5:
+        return None, f"GNU stat returned malformed metadata for {path!r}"
+    try:
+        raw_mode, uid, gid, device, inode = (
+            int(fields[0], 16),
+            int(fields[1], 10),
+            int(fields[2], 10),
+            int(fields[3], 10),
+            int(fields[4], 10),
+        )
+    except ValueError:
+        return None, f"GNU stat returned non-numeric metadata for {path!r}"
+    if min(raw_mode, uid, gid, device, inode) < 0:
+        return None, f"GNU stat returned negative metadata for {path!r}"
+    if stat.S_ISDIR(raw_mode):
+        kind = "directory"
+    elif stat.S_ISREG(raw_mode):
+        kind = "regular"
+    else:
+        kind = "other"
+    return {
+        "path": path,
+        "kind": kind,
+        "mode": stat.S_IMODE(raw_mode),
+        "uid": uid,
+        "gid": gid,
+        "device": device,
+        "inode": inode,
+        "is_symlink": stat.S_ISLNK(raw_mode),
+    }, None
+
+
+def _collect_once(
+    session: VerifiedEngineSession,
+    path: str,
+) -> tuple[list[dict[str, Any]] | None, tuple[str, ...]]:
+    observations: list[dict[str, Any]] = []
+    for component_path in _path_chain(path):
+        result = session.run_stat_path(component_path)
+        if not isinstance(result, EngineExecResult) or not result.valid:
+            diagnostics = (
+                result.diagnostics if isinstance(result, EngineExecResult)
+                else ("Engine stat operation returned an invalid result type",)
+            )
+            return None, tuple(
+                f"container filesystem: {item}" for item in diagnostics
+            )
+        observation, error = _parse_stat_output(result.stdout, component_path)
+        if error:
+            return None, (f"container filesystem: {error}",)
+        observations.append(observation)
+        # Never issue a descendant stat after a symlink or non-directory
+        # parent has been observed.
+        if observation["is_symlink"]:
+            return observations, ()
+        if component_path != path and observation["kind"] != "directory":
+            return observations, ()
+    return observations, ()
+
+
+def _valid_path(path: object) -> bool:
+    return (
+        isinstance(path, str)
+        and path.startswith("/")
+        and path != "/"
+        and posixpath.normpath(path) == path
+        and "\\" not in path
+        and all(part not in ("", ".", "..") for part in path.split("/")[1:])
+        and not any(ord(char) < 32 or ord(char) == 127 for char in path)
+    )
+
+
+def collect_container_path_over_engine_session(
+    *,
+    socket_path: object,
+    container_id: object,
+    path: object,
+    expected_uid: int | None = None,
+    expected_gid: int | None = None,
+    reject_group_world_writable: bool = True,
+    session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
+    session_kwargs: dict[str, Any] | None = None,
+) -> EngineFilesystemCollectionResult:
+    """Collect and validate a path using only a single verified Engine session.
+
+    The session is always closed. Close-time peer/socket drift diagnostics
+    invalidate the entire collection, even when both stat walks matched.
+    """
+    if not _valid_path(path):
+        return EngineFilesystemCollectionResult(
+            False, None, container_id if isinstance(container_id, str) else None,
+            None, ("path must be a normalized absolute non-root POSIX path without control characters",),
+        )
+    opened = session_opener(
+        socket_path, container_id, **(session_kwargs or {})
+    )
+    if not isinstance(opened, EngineSessionOpenResult) or not opened.valid or opened.session is None:
+        diagnostics = (
+            opened.diagnostics if isinstance(opened, EngineSessionOpenResult)
+            else ("verified Engine session opener returned an invalid result",)
+        )
+        return EngineFilesystemCollectionResult(
+            False,
+            opened.engine_result if isinstance(opened, EngineSessionOpenResult) else None,
+            container_id if isinstance(container_id, str) else None,
+            None,
+            tuple(f"Engine session: {item}" for item in diagnostics),
+        )
+
+    session = opened.session
+    engine_result = opened.engine_result
+    inspection: FilesystemInspection | None = None
+    diagnostics: list[str] = []
+    try:
+        version = session.run_stat_version()
+        if not isinstance(version, EngineExecResult) or not version.valid:
+            if isinstance(version, EngineExecResult):
+                diagnostics.extend(f"GNU stat capability: {item}" for item in version.diagnostics)
+            else:
+                diagnostics.append("GNU stat capability probe returned an invalid result type")
+        else:
+            try:
+                version_text = version.stdout.decode("utf-8").splitlines()
+            except (UnicodeDecodeError, AttributeError):
+                version_text = []
+            if not version_text or not version_text[0].startswith(_STAT_VERSION_PREFIX):
+                diagnostics.append("container stat is not GNU coreutils; refusing an unverified output contract")
+
+        if not diagnostics:
+            first, first_errors = _collect_once(session, path)
+            diagnostics.extend(first_errors)
+            if first is not None and not diagnostics:
+                first_inspection = inspect_path_evidence(
+                    path, first,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    reject_group_world_writable=reject_group_world_writable,
+                )
+                inspection = first_inspection
+                if not first_inspection.valid:
+                    diagnostics.extend(
+                        f"container filesystem: {item}"
+                        for item in first_inspection.diagnostics
+                    )
+            if first is not None and not diagnostics:
+                second, second_errors = _collect_once(session, path)
+                diagnostics.extend(second_errors)
+                if second is not None and not diagnostics:
+                    if first != second:
+                        diagnostics.append(
+                            "container filesystem metadata changed between consecutive component walks"
+                        )
+                    else:
+                        inspection = inspect_path_evidence(
+                            path, second,
+                            expected_uid=expected_uid,
+                            expected_gid=expected_gid,
+                            reject_group_world_writable=reject_group_world_writable,
+                        )
+                        if not inspection.valid:
+                            diagnostics.extend(
+                                f"container filesystem: {item}"
+                                for item in inspection.diagnostics
+                            )
+    except Exception as exc:
+        diagnostics.append(f"container filesystem collection failed closed ({type(exc).__name__})")
+    finally:
+        try:
+            diagnostics.extend(
+                f"Engine session close: {item}" for item in session.close()
+            )
+        except Exception as exc:
+            diagnostics.append(f"Engine session close failed ({type(exc).__name__})")
+
+    return EngineFilesystemCollectionResult(
+        not diagnostics and inspection is not None and inspection.valid,
+        engine_result,
+        container_id if isinstance(container_id, str) else None,
+        inspection,
+        tuple(diagnostics),
+    )
