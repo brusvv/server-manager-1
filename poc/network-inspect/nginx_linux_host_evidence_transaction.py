@@ -29,6 +29,7 @@ from nginx_linux_engine_filesystem import (
     collect_container_path_on_open_engine_session,
 )
 from nginx_linux_engine_session import (
+    EngineExecResult,
     EngineSessionOpenResult,
     open_verified_engine_session,
 )

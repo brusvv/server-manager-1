@@ -15,7 +15,7 @@ def profile(path, line):
     return inspect_filesystem_profile(path, line)
 
 class TestRepeatedFilesystemProfileGate(unittest.TestCase):
-    def run_gate(self, host=None, container=None):
+    def _run_gate(self, host=None, container=None):
         return compare_repeated_filesystem_profiles(
             host_profiles=host or (profile(HOST, HOST_MOUNT), profile(HOST, HOST_MOUNT)),
             container_profiles=container or (profile(CONTAINER, CONTAINER_MOUNT), profile(CONTAINER, CONTAINER_MOUNT)),
@@ -31,7 +31,7 @@ class TestRepeatedFilesystemProfileGate(unittest.TestCase):
         self.assertEqual(result.status, INDETERMINATE)
 
     def test_matching_ext4_profiles_pass_all_four_pairs(self):
-        result = self.run_gate()
+        result = self._run_gate()
         self.assertEqual(result.status, SUPPORTED)
         self.assertEqual(len(result.cross_comparisons), 4)
 
