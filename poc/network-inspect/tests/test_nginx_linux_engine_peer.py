@@ -206,6 +206,9 @@ class TestReadProcessSnapshot(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             proc = os.path.join(root, "4321")
             os.mkdir(proc)
+            os.mkdir(os.path.join(proc, "ns"))
+            with open(os.path.join(proc, "ns", "pid"), "wb") as namespace_handle:
+                namespace_handle.write(b"pid namespace")
             tail = "S " + " ".join(str(i) for i in range(1, 21))
             stat_text = f"4321 (dockerd) {tail}"
             for name, content in (
@@ -226,6 +229,10 @@ class TestReadProcessSnapshot(unittest.TestCase):
             self.assertEqual(snapshot.start_time_ticks, 19)
             self.assertEqual(snapshot.argv0, "/usr/bin/dockerd")
             self.assertEqual(snapshot.effective_uid, 0)
+            self.assertEqual(snapshot.pid_namespace_identity, (
+                os.stat(os.path.join(proc, "ns", "pid")).st_dev,
+                os.stat(os.path.join(proc, "ns", "pid")).st_ino,
+            ))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from nginx_linux_engine_api import (
     _validate_mounts,
 )
 from nginx_linux_engine_peer import ProcessSnapshot, read_process_snapshot
+from nginx_linux_procfs_pid_namespace import probe_procfs_pid_namespace
 
 _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _EXEC_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -100,6 +101,7 @@ class VerifiedEngineSession:
         proc_reader: Callable[[int], ProcessSnapshot],
         lstat_fn: Callable[[str], Any],
         engine_result: EngineAPIResult,
+        peer_pid_namespace_identity: tuple[int, int],
     ) -> None:
         self.socket_path = socket_path
         self.container_id = container_id
@@ -113,6 +115,7 @@ class VerifiedEngineSession:
         self.proc_reader = proc_reader
         self.lstat_fn = lstat_fn
         self.engine_result = engine_result
+        self.peer_pid_namespace_identity = peer_pid_namespace_identity
         self.closed = False
 
     def _request(
@@ -296,6 +299,8 @@ class VerifiedEngineSession:
             )
             if identity != self.peer_identity:
                 errors.append("Engine peer process identity changed during session")
+            if snapshot.pid_namespace_identity != self.peer_pid_namespace_identity:
+                errors.append("Engine peer PID namespace identity changed during session")
         except Exception as exc:
             errors.append(f"cannot revalidate Engine peer ({type(exc).__name__})")
         if self.connection.sock is not self.raw_socket:
@@ -325,6 +330,7 @@ def open_verified_engine_session(
     peercred_level: int | None = None,
     peercred_option: int | None = None,
     http_connection_factory: Callable[..., http.client.HTTPConnection] = http.client.HTTPConnection,
+    proc_root: str = "/proc",
 ) -> EngineSessionOpenResult:
     """Open and retain one verified socket after Engine/container inspection."""
     path = str(socket_path)
@@ -361,11 +367,18 @@ def open_verified_engine_session(
         peer_pid, peer_uid, peer_gid = struct.unpack("3i", credentials)
         if peer_pid <= 0 or peer_uid < 0 or peer_gid < 0:
             raise ValueError("SO_PEERCRED returned invalid peer credentials")
+        collector_pid_namespace = probe_procfs_pid_namespace(proc_root)
+        collector_pid_namespace_identity = (
+            collector_pid_namespace.namespace_device,
+            collector_pid_namespace.namespace_inode,
+        )
         first = proc_reader(peer_pid)
         second = proc_reader(peer_pid)
         if first != second:
             raise ValueError("peer process identity changed during initial verification")
         peer_identity = _snapshot_identity(first, peer_pid, peer_uid, peer_gid)
+        if first.pid_namespace_identity != collector_pid_namespace_identity:
+            raise ValueError("Engine peer PID namespace differs from the collector PID namespace")
 
         connection = http_connection_factory("localhost", timeout=3.0)
         connection.sock = raw_socket
@@ -405,6 +418,7 @@ def open_verified_engine_session(
             connection=connection, raw_socket=raw_socket,
             proc_reader=proc_reader, lstat_fn=lstat_fn,
             engine_result=engine_result,
+            peer_pid_namespace_identity=collector_pid_namespace_identity,
         )
         return EngineSessionOpenResult(True, session, engine_result, ())
     except (OSError, ValueError, TypeError, struct.error, http.client.HTTPException) as exc:

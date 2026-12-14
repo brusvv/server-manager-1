@@ -33,6 +33,7 @@ class ProcessSnapshot:
     comm: str
     argv0: str
     cgroup: str
+    pid_namespace_identity: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -91,8 +92,17 @@ def read_process_snapshot(pid: int, *, proc_root: str = "/proc",
     argv0 = argv[0].decode("utf-8", errors="strict") if argv and argv[0] else ""
     with open(os.path.join(base, "cgroup"), "r", encoding="utf-8") as handle:
         cgroup = handle.read().strip()
+    namespace_path = os.path.join(base, "ns", "pid")
+    namespace_before = os.stat(namespace_path)
+    if not stat.S_ISREG(namespace_before.st_mode) or namespace_before.st_ino <= 0:
+        raise ValueError("peer PID namespace identity is invalid")
     with open(os.path.join(base, "stat"), "r", encoding="ascii") as handle:
         start_after = _parse_proc_stat_start_time(handle.read())
+    namespace_after = os.stat(namespace_path)
+    namespace_identity_before = (namespace_before.st_dev, namespace_before.st_ino)
+    namespace_identity_after = (namespace_after.st_dev, namespace_after.st_ino)
+    if namespace_identity_before != namespace_identity_after:
+        raise ValueError("peer PID namespace changed while its identity was being read")
     if start_before != start_after:
         raise ValueError("peer process changed while its identity was being read")
     return ProcessSnapshot(
@@ -104,6 +114,7 @@ def read_process_snapshot(pid: int, *, proc_root: str = "/proc",
         comm=comm,
         argv0=argv0,
         cgroup=cgroup,
+        pid_namespace_identity=namespace_identity_after,
     )
 
 

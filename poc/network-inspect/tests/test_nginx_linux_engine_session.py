@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import stat
 import struct
@@ -19,6 +20,8 @@ from nginx_linux_engine_session import (
 CONTAINER_ID = "a" * 64
 EXEC_ID = "b" * 64
 SOCKET_PATH = "/var/run/docker.sock"
+_PID_NS = os.stat("/proc/self/ns/pid")
+_PID_NS_ID = (_PID_NS.st_dev, _PID_NS.st_ino)
 
 
 class FakeResponse:
@@ -107,7 +110,7 @@ def _exec_responses(stdout=b"", *, stderr=b"", exit_code=0, exec_id=EXEC_ID,
 def _run(*, extra_responses=(), snapshots=None, path_stats=None, collector_uid=0):
     peer = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
                            "dockerd", "/usr/bin/dockerd",
-                           "0::/system.slice/docker.service")
+                           "0::/system.slice/docker.service", _PID_NS_ID)
     reads = iter(snapshots if snapshots is not None else (peer, peer, peer))
     before = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0,
                              st_dev=8, st_ino=99)
@@ -221,13 +224,36 @@ class TestVerifiedEngineSession(unittest.TestCase):
         self.assertTrue(any("still running" in item for item in result.diagnostics))
         opened.session.close()
 
+
+    def test_rejects_engine_peer_in_different_pid_namespace(self):
+        peer = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
+                               "dockerd", "/usr/bin/dockerd",
+                               "0::/system.slice/docker.service", (8, 99999))
+        opened, _, connection = _run(snapshots=(peer, peer))
+        self.assertFalse(opened.valid)
+        self.assertIsNone(opened.session)
+        self.assertTrue(any("PID namespace differs" in item for item in opened.diagnostics))
+        self.assertEqual(connection.requests, [])
+
+    def test_rejects_peer_pid_namespace_drift_on_close(self):
+        peer = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
+                               "dockerd", "/usr/bin/dockerd",
+                               "0::/system.slice/docker.service", _PID_NS_ID)
+        changed = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
+                                  "dockerd", "/usr/bin/dockerd",
+                                  "0::/system.slice/docker.service", (8, 99999))
+        opened, _, _ = _run(snapshots=(peer, peer, changed))
+        self.assertTrue(opened.valid, opened.diagnostics)
+        errors = opened.session.close()
+        self.assertTrue(any("PID namespace identity changed" in item for item in errors))
+
     def test_rejects_peer_identity_drift_on_close(self):
         peer = ProcessSnapshot(4321, 123456, 0, 0, "/usr/bin/dockerd",
                                "dockerd", "/usr/bin/dockerd",
-                               "0::/system.slice/docker.service")
+                               "0::/system.slice/docker.service", _PID_NS_ID)
         changed = ProcessSnapshot(4321, 999999, 0, 0, "/usr/bin/dockerd",
                                   "dockerd", "/usr/bin/dockerd",
-                                  "0::/system.slice/docker.service")
+                                  "0::/system.slice/docker.service", _PID_NS_ID)
         opened, _, _ = _run(snapshots=(peer, peer, changed))
         self.assertTrue(opened.valid, opened.diagnostics)
         errors = opened.session.close()
