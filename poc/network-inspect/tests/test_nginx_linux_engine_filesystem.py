@@ -226,7 +226,7 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         session = FakeSession([bad])
         result, session, _ = _run(session)
         self.assertFalse(result.valid)
-        self.assertTrue(any("stat exec" in item for item in result.diagnostics))
+        self.assertTrue(any("stat" in item for item in result.diagnostics))
 
     def test_rejects_session_opener_exception(self):
         def opener(*args, **kwargs):

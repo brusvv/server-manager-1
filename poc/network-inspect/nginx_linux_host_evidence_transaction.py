@@ -359,7 +359,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=5,
+        protocol_version=6,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
