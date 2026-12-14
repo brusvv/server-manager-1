@@ -62,9 +62,9 @@ class FakeSession:
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
-        self.namespace_results = [b"8 4026531840\n", b"8 4026531840\n"]
+        self.namespace_results = [b"8 4026531840\n"] * 4
         self.walk_namespace_results = [(8, 4026531840)] * 20
-        self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n", "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"]
+        self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"] * 4
 
     def run_stat_version(self):
         return EngineExecResult(True, 0, b"stat (GNU coreutils) 9.4\n", b"", ())
@@ -108,7 +108,8 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
          container_id=CONTAINER_ID):
     session = session or FakeSession()
     if container_mountinfos is not None:
-        session.mountinfo_results = list(container_mountinfos)
+        values = list(container_mountinfos)
+        session.mountinfo_results = [values[0], values[0], values[1], values[1]] if len(values) == 2 else values
     opener_calls = []
     host_calls = []
     host_mountinfo_calls = []
@@ -135,9 +136,9 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         index = len(namespace_calls)
         namespace_calls.append(index)
         values = host_namespace_samples or [MountNamespaceIdentity(8, 4026531840)] * 2
-        payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else host_mountinfos[index]
+        payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else (host_mountinfos[index // 2] if len(host_mountinfos) == 2 else host_mountinfos[index])
         host_mountinfo_calls.append(payload)
-        identity = values[index]
+        identity = values[index // 2] if len(values) == 2 else values[index]
         return HostMountInfoSnapshot(identity.device, identity.inode, payload)
     result = collect_local_host_evidence_transaction(
         socket_path="/var/run/docker.sock",
@@ -161,7 +162,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_container_snapshot_parser_rejects_bad_framing(self):
         with self.assertRaisesRegex(ValueError, "framing"):
-            _parse_container_mountinfo_snapshot(b"8 4026531840\\nmountinfo")
+            _parse_container_mountinfo_snapshot(b"8 4026531840\nmountinfo")
 
     def test_builds_valid_envelope_from_one_open_engine_session(self):
         result, session, opener_calls, host_calls = _run()
@@ -297,7 +298,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         result, session, _, _ = _run(host_namespace_samples=values)
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)
-        self.assertTrue(any("host mount namespace identity changed" in x for x in result.diagnostics))
+        self.assertTrue(any("host mount namespace identity changed between observations" in x for x in result.diagnostics))
 
     def test_container_path_namespace_mismatch_blocks_envelope(self):
         session = FakeSession()
@@ -333,6 +334,24 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertIsNone(result.envelope)
         self.assertTrue(session.closed)
 
+    def test_host_mount_table_change_during_path_sample_blocks_envelope(self):
+        first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n"
+        changed = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n37 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n"
+        result, session, _, _ = _run(host_mountinfos=[first, changed, first, first])
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("host mount table changed around filesystem sample 1" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_container_mount_table_change_during_path_sample_blocks_envelope(self):
+        first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"
+        changed = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"
+        result, session, _, _ = _run(container_mountinfos=[first, changed, first, first])
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("container mount table changed around filesystem sample 1" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
     def test_host_mountinfo_reader_failure_blocks_envelope(self):
         session = FakeSession()
         def broken_reader():
@@ -354,7 +373,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         result, session, _, _ = _run(session=session)
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)
-        self.assertTrue(any("container mountinfo snapshot 1" in item for item in result.diagnostics))
+        self.assertTrue(any("container mountinfo before snapshot 1" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
 
 if __name__ == "__main__":
