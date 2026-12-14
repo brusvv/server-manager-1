@@ -178,6 +178,10 @@ def parse_engine_mountinfo_snapshot(stdout: object) -> ParsedMountInfoSnapshot:
     if before != after:
         raise ContainerMountInfoError("Engine mount namespace changed during mountinfo acquisition")
     body = "".join(lines[1:-1])
+    # run_mountinfo_snapshot() emits one framing newline before its footer;
+    # cat(1) already terminates the mountinfo body with its own newline.
+    if body.endswith("\n\n"):
+        body = body[:-1]
     if not body.endswith("\n") or not body:
         raise ContainerMountInfoError("Engine mountinfo body is empty or unterminated")
     return ParsedMountInfoSnapshot(before, parse_mountinfo_text(body))
