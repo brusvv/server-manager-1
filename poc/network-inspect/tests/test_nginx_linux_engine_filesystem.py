@@ -176,7 +176,8 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         result, session, calls = _run(open_valid=False)
         self.assertFalse(result.valid)
         self.assertIsNone(result.inspection)
-        self.assertIsNone(session.path_results)
+        self.assertEqual(session.stat_paths, [])
+        self.assertFalse(session.closed)
         self.assertTrue(any("peer check failed" in item for item in result.diagnostics))
 
     def test_rejects_invalid_path_before_opening_session(self):
@@ -199,6 +200,18 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         result, session, _ = _run(session)
         self.assertFalse(result.valid)
         self.assertTrue(any("stat exec" in item for item in result.diagnostics))
+
+    def test_rejects_session_opener_exception(self):
+        def opener(*args, **kwargs):
+            raise OSError("socket unavailable")
+        result = collect_container_path_over_engine_session(
+            socket_path="/var/run/docker.sock",
+            container_id=CONTAINER_ID,
+            path=TARGET,
+            session_opener=opener,
+        )
+        self.assertFalse(result.valid)
+        self.assertTrue(any("opener failed closed" in item for item in result.diagnostics))
 
 
 if __name__ == "__main__":
