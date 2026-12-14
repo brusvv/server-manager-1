@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 
 from nginx_filesystem_inspector import FilesystemInspection
-from nginx_linux_filesystem_profile import FilesystemProfile
+from nginx_linux_filesystem_profile import FilesystemProfile, inspect_filesystem_profile
 from nginx_repeated_filesystem_profile_gate import compare_repeated_filesystem_profiles
 
 _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -59,6 +59,12 @@ class MountNamespaceIdentity:
 
 
 @dataclass(frozen=True)
+class MountInfoSnapshotEvidence:
+    namespace_identity: MountNamespaceIdentity
+    mountinfo_text: str
+
+
+@dataclass(frozen=True)
 class HostEvidenceEnvelope:
     protocol_version: int
     collection_id: str
@@ -79,6 +85,8 @@ class HostEvidenceEnvelope:
     container_filesystem_profiles: tuple[FilesystemProfile, ...]
     host_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
     container_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
+    host_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
+    container_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
     collection_started_monotonic_ns: int
     collection_finished_monotonic_ns: int
 
@@ -145,10 +153,10 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 4 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 4")
-    if envelope.protocol_version != 4 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 4")
+    if request.protocol_version != 5 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 5")
+    if envelope.protocol_version != 5 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 5")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
@@ -330,6 +338,33 @@ def validate_host_evidence_envelope(
             continue
         if samples[0] != samples[1]:
             errors.append(f"{label} changed between observations")
+
+    for label, snapshots, namespace_samples, profiles, expected_path in (
+        ("host_mountinfo_samples", envelope.host_mountinfo_samples, envelope.host_mount_namespace_samples, envelope.host_filesystem_profiles, envelope.host_include_path),
+        ("container_mountinfo_samples", envelope.container_mountinfo_samples, envelope.container_mount_namespace_samples, envelope.container_filesystem_profiles, envelope.runtime_include_path),
+    ):
+        if not isinstance(snapshots, tuple) or len(snapshots) != 2:
+            errors.append(f"{label} must contain exactly two immutable snapshots")
+            continue
+        if not isinstance(namespace_samples, tuple) or len(namespace_samples) != 2 or not isinstance(profiles, tuple) or len(profiles) != 2:
+            errors.append(f"{label} namespace binding and profiles must each contain exactly two records")
+            continue
+        for index, snapshot in enumerate(snapshots):
+            if not isinstance(snapshot, MountInfoSnapshotEvidence):
+                errors.append(f"{label}[{index}] must be MountInfoSnapshotEvidence")
+                continue
+            identity = snapshot.namespace_identity
+            if not isinstance(identity, MountNamespaceIdentity) or not _nonnegative_int(identity.device) or not _positive_int(identity.inode):
+                errors.append(f"{label}[{index}] has an invalid namespace identity")
+                continue
+            if identity != namespace_samples[index]:
+                errors.append(f"{label}[{index}] namespace identity does not match its namespace sample")
+            if not isinstance(snapshot.mountinfo_text, str) or not snapshot.mountinfo_text.strip() or len(snapshot.mountinfo_text.encode("utf-8", errors="ignore")) > 256 * 1024 or "\x00" in snapshot.mountinfo_text:
+                errors.append(f"{label}[{index}] mountinfo text is empty, invalid, or oversized")
+                continue
+            recomputed = inspect_filesystem_profile(expected_path, snapshot.mountinfo_text)
+            if recomputed != profiles[index]:
+                errors.append(f"{label}[{index}] mountinfo content does not reproduce its filesystem profile")
 
     profile_gate = compare_repeated_filesystem_profiles(
         host_profiles=envelope.host_filesystem_profiles,

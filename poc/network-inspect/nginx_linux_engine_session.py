@@ -30,6 +30,7 @@ _EXEC_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_STAT_OUTPUT_BYTES = 64 * 1024
 _MAX_MOUNTINFO_OUTPUT_BYTES = 256 * 1024
+_MOUNTINFO_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMNS1 %s\\n" "$before"; cat "/proc/$$/mountinfo"; printf "\\nSMNS1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
 _STAT_FORMAT = "%f %u %g %d %i"
 
 
@@ -251,6 +252,10 @@ class VerifiedEngineSession:
             ["stat", "-Lc", "%d %i", "/proc/self/ns/mnt"],
             operation="mount namespace identity", max_output_bytes=128,
         )
+
+    def run_mountinfo_snapshot(self) -> EngineExecResult:
+        """Return namespace identity and mountinfo through one bounded exec."""
+        return self._run_fixed_readonly_exec(["sh", "-c", _MOUNTINFO_SNAPSHOT_COMMAND], operation="mountinfo snapshot", max_output_bytes=_MAX_MOUNTINFO_OUTPUT_BYTES + 256)
 
     def run_mountinfo(self) -> EngineExecResult:
         """Read only this container process's mount namespace mountinfo.

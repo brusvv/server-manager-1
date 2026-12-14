@@ -11,6 +11,7 @@ from nginx_host_evidence import (
     BindMountEvidence,
     EnginePeerIdentity,
     MountNamespaceIdentity,
+    MountInfoSnapshotEvidence,
     HostEvidenceEnvelope,
     HostEvidenceRequest,
     validate_host_evidence_envelope,
@@ -50,7 +51,7 @@ def _filesystem(path, inode_delta=0):
 
 def _request(**changes):
     values = {
-        "protocol_version": 4,
+        "protocol_version": 5,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "expected_host_id": HOST_ID,
@@ -65,7 +66,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 4,
+        "protocol_version": 5,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -95,6 +96,8 @@ def _envelope(**changes):
         "container_filesystem_profiles": (_profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
         "host_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 2,
+        "host_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
+        "container_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
         "collection_started_monotonic_ns": 100,
         "collection_finished_monotonic_ns": 200,
     }
@@ -228,6 +231,30 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("engine_id must be a non-empty string", result.diagnostics)
 
+
+    def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("namespace identity does not match" in item for item in result.diagnostics))
+
+    def test_mountinfo_snapshot_content_must_reproduce_profile(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("does not reproduce its filesystem profile" in item for item in result.diagnostics))
+
+    def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("namespace identity does not match" in item for item in result.diagnostics))
+
+    def test_mountinfo_snapshot_content_must_reproduce_profile(self):
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("does not reproduce its filesystem profile" in item for item in result.diagnostics))
 
     def test_namespace_identity_drift_is_rejected(self):
         values = (MountNamespaceIdentity(8, 4026531840), MountNamespaceIdentity(8, 4026531842))

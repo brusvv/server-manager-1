@@ -23,6 +23,7 @@ from nginx_host_evidence import (
     HostEvidenceRequest,
     HostEvidenceValidation,
     MountNamespaceIdentity,
+    MountInfoSnapshotEvidence,
     validate_host_evidence_envelope,
 )
 from nginx_linux_engine_filesystem import (
@@ -47,18 +48,30 @@ from nginx_repeated_filesystem_profile_gate import (
     FilesystemProfileGateResult,
     compare_repeated_filesystem_profiles,
 )
-from nginx_linux_mountinfo_collector import read_host_mountinfo
-import os
+from nginx_linux_mountinfo_collector import read_host_mountinfo_snapshot, HostMountInfoSnapshot
 import re
 
 
-def read_host_mount_namespace_identity() -> MountNamespaceIdentity:
-    """Read the current host mount namespace object identity via /proc."""
-    metadata = os.stat("/proc/self/ns/mnt")
-    if (isinstance(metadata.st_dev, bool) or not isinstance(metadata.st_dev, int) or metadata.st_dev < 0
-            or isinstance(metadata.st_ino, bool) or not isinstance(metadata.st_ino, int) or metadata.st_ino <= 0):
-        raise OSError("host mount namespace stat returned an invalid identity")
-    return MountNamespaceIdentity(metadata.st_dev, metadata.st_ino)
+def _parse_container_mountinfo_snapshot(payload: bytes) -> HostMountInfoSnapshot:
+    if not isinstance(payload, bytes):
+        raise ValueError("snapshot must be bytes")
+    if len(payload) > 256 * 1024 + 256:
+        raise ValueError("snapshot exceeds the configured size limit")
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("snapshot is not UTF-8") from exc
+    match = re.fullmatch(r"SMNS1 ([0-9]+) ([0-9]+)\n(.*)\nSMNS1-END ([0-9]+) ([0-9]+)\n?", text, re.DOTALL)
+    if match is None:
+        raise ValueError("snapshot framing is malformed")
+    before = (int(match.group(1)), int(match.group(2)))
+    after = (int(match.group(4)), int(match.group(5)))
+    if before != after or before[1] <= 0:
+        raise ValueError("namespace identity changed during mountinfo acquisition")
+    mountinfo_text = match.group(3)
+    if not mountinfo_text.strip() or "\x00" in mountinfo_text:
+        raise ValueError("mountinfo is empty or contains NUL")
+    return HostMountInfoSnapshot(before[0], before[1], mountinfo_text)
 
 
 @dataclass(frozen=True)
@@ -91,8 +104,7 @@ def collect_local_host_evidence_transaction(
     session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
     session_kwargs: dict[str, Any] | None = None,
     host_collector: Callable[..., FilesystemCollectionResult] = collect_path_evidence,
-    host_mountinfo_reader: Callable[[], str] = read_host_mountinfo,
-    host_mount_namespace_reader: Callable[[], MountNamespaceIdentity] = read_host_mount_namespace_identity,
+    host_mountinfo_snapshot_reader: Callable[[], HostMountInfoSnapshot] = read_host_mountinfo_snapshot,
 ) -> HostEvidenceTransactionResult:
     """Collect container and host metadata while one verified Engine session stays open.
 
@@ -118,6 +130,8 @@ def collect_local_host_evidence_transaction(
     container_profiles: list[FilesystemProfile] = []
     host_namespace_samples: list[MountNamespaceIdentity] = []
     container_namespace_samples: list[MountNamespaceIdentity] = []
+    host_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
+    container_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
     binding: EngineMountBindingResult | None = None
     repeated_gate: RepeatedIdentityGateResult | None = None
     profile_gate: FilesystemProfileGateResult | None = None
@@ -166,49 +180,26 @@ def collect_local_host_evidence_transaction(
                 break
             container_samples.append(container_result.inspection)
 
-            namespace_result = session.run_mount_namespace_identity()
-            if not isinstance(namespace_result, EngineExecResult) or not namespace_result.valid:
-                diagnostics.append(f"container mount namespace sample {sample_index + 1} failed closed")
-                break
             try:
-                namespace_text = namespace_result.stdout.decode("ascii")
-                match = re.fullmatch(r"([0-9]+) ([0-9]+)\n?", namespace_text)
-                if match is None:
-                    raise ValueError("malformed namespace stat output")
-                container_namespace_samples.append(MountNamespaceIdentity(int(match.group(1)), int(match.group(2))))
-                host_namespace_samples.append(host_mount_namespace_reader())
-            except (UnicodeDecodeError, ValueError, OSError, TypeError) as exc:
-                diagnostics.append(f"mount namespace sample {sample_index + 1} failed closed ({type(exc).__name__})")
-                break
-
-            try:
-                mountinfo_result = session.run_mountinfo()
+                snapshot_result = session.run_mountinfo_snapshot()
             except Exception as exc:
-                diagnostics.append(
-                    f"container mountinfo sample {sample_index + 1} failed closed ({type(exc).__name__})"
-                )
+                diagnostics.append(f"container mountinfo snapshot {sample_index + 1} failed closed ({type(exc).__name__})")
                 break
-            if (
-                not isinstance(mountinfo_result, EngineExecResult)
-                or not mountinfo_result.valid
-                or not isinstance(mountinfo_result.stdout, bytes)
-            ):
-                if isinstance(mountinfo_result, EngineExecResult):
-                    diagnostics.extend(
-                        f"container mountinfo sample {sample_index + 1}: {item}"
-                        for item in mountinfo_result.diagnostics
-                    )
+            if not isinstance(snapshot_result, EngineExecResult) or not snapshot_result.valid:
+                if isinstance(snapshot_result, EngineExecResult):
+                    diagnostics.extend(f"container mountinfo snapshot {sample_index + 1}: {item}" for item in snapshot_result.diagnostics)
                 else:
-                    diagnostics.append(f"container mountinfo sample {sample_index + 1} returned an invalid result")
+                    diagnostics.append(f"container mountinfo snapshot {sample_index + 1} returned an invalid result")
                 break
             try:
-                container_mountinfo = mountinfo_result.stdout.decode("utf-8")
-            except UnicodeDecodeError:
-                diagnostics.append(f"container mountinfo sample {sample_index + 1} is not valid UTF-8")
+                container_snapshot = _parse_container_mountinfo_snapshot(snapshot_result.stdout)
+            except (ValueError, TypeError) as exc:
+                diagnostics.append(f"container mountinfo snapshot {sample_index + 1} failed closed ({type(exc).__name__})")
                 break
-            container_profiles.append(
-                inspect_filesystem_profile(expected_runtime_path, container_mountinfo)
-            )
+            container_identity = MountNamespaceIdentity(container_snapshot.namespace_device, container_snapshot.namespace_inode)
+            container_namespace_samples.append(container_identity)
+            container_mountinfo_samples.append(MountInfoSnapshotEvidence(container_identity, container_snapshot.mountinfo_text))
+            container_profiles.append(inspect_filesystem_profile(expected_runtime_path, container_snapshot.mountinfo_text))
 
             if sample_index == 0:
                 binding = bind_engine_mount_to_expected_paths(
@@ -255,15 +246,16 @@ def collect_local_host_evidence_transaction(
             host_samples.append(host_result.inspection)
 
             try:
-                host_mountinfo = host_mountinfo_reader()
+                host_snapshot = host_mountinfo_snapshot_reader()
+                if not isinstance(host_snapshot, HostMountInfoSnapshot):
+                    raise TypeError("host snapshot reader returned an invalid result")
+                host_identity = MountNamespaceIdentity(host_snapshot.namespace_device, host_snapshot.namespace_inode)
+                host_namespace_samples.append(host_identity)
+                host_mountinfo_samples.append(MountInfoSnapshotEvidence(host_identity, host_snapshot.mountinfo_text))
             except Exception as exc:
-                diagnostics.append(
-                    f"host mountinfo sample {sample_index + 1} failed closed ({type(exc).__name__})"
-                )
+                diagnostics.append(f"host mountinfo snapshot {sample_index + 1} failed closed ({type(exc).__name__})")
                 break
-            host_profiles.append(
-                inspect_filesystem_profile(binding.binding.mapping.host_path, host_mountinfo)
-            )
+            host_profiles.append(inspect_filesystem_profile(binding.binding.mapping.host_path, host_snapshot.mountinfo_text))
 
         if not diagnostics and len(host_namespace_samples) == 2 and len(container_namespace_samples) == 2:
             if host_namespace_samples[0] != host_namespace_samples[1]:
@@ -322,7 +314,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=4,
+        protocol_version=5,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -332,7 +324,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=4,
+        protocol_version=5,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
@@ -356,6 +348,8 @@ def collect_local_host_evidence_transaction(
         container_filesystem_profiles=tuple(container_profiles),
         host_mount_namespace_samples=tuple(host_namespace_samples),
         container_mount_namespace_samples=tuple(container_namespace_samples),
+        host_mountinfo_samples=tuple(host_mountinfo_samples),
+        container_mountinfo_samples=tuple(container_mountinfo_samples),
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )

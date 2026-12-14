@@ -257,6 +257,20 @@ class TestVerifiedEngineSession(unittest.TestCase):
         self.assertIsNone(fake_socket.connected_path)
 
 
+    def test_reads_combined_mountinfo_snapshot_with_fixed_command(self):
+        payload = b"SMNS1 8 4026531840\n1 0 8:1 / / rw - ext4 /dev/vda1 rw\n\nSMNS1-END 8 4026531840\n"
+        opened, _, connection = _run(extra_responses=_exec_responses(stdout=payload))
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.run_mountinfo_snapshot()
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(result.stdout, payload)
+        command = json.loads(connection.requests[3][2])["Cmd"]
+        self.assertEqual(command[:2], ["sh", "-c"])
+        self.assertIn("/proc/$$/ns/mnt", command[2])
+        self.assertIn("/proc/$$/mountinfo", command[2])
+        self.assertIn("SMNS1-END", command[2])
+        opened.session.close()
+
     def test_reads_mount_namespace_identity_with_fixed_read_only_command(self):
         opened, _, connection = _run(extra_responses=_exec_responses(stdout=b"8 4026531840\n"))
         self.assertTrue(opened.valid, opened.diagnostics)
