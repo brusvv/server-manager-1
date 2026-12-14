@@ -44,7 +44,7 @@ def _mountinfo_entries(text: str):
             raise ValueError("malformed mountinfo separator in integration snapshot")
         mount_id = int(fields[0])
         mountpoint = fields[4]
-        for encoded, decoded in ((r"\\040", " "), (r"\\011", "\\t"), (r"\\012", "\\n"), (r"\\134", "\\\\")):
+        for encoded, decoded in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
             mountpoint = mountpoint.replace(encoded, decoded)
         entries.append((mount_id, mountpoint, tuple(fields[6:separator])))
     return entries
@@ -114,28 +114,28 @@ def _child_mount_namespace(
 
         if unshare(CLONE_NEWNS) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP unshare: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP unshare: errno={error}\n".encode())
             os._exit(0)
         if mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP make-private: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP make-private: errno={error}\n".encode())
             os._exit(0)
         if mount(os.fsencode(source), os.fsencode(target), None, MS_BIND | MS_REC, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP outer bind-mount: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP outer bind-mount: errno={error}\n".encode())
             os._exit(0)
         nested_target = os.path.join(target, "nested")
         if mount(os.fsencode(nested_source), os.fsencode(nested_target), None, MS_BIND, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP nested bind-mount: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP nested bind-mount: errno={error}\n".encode())
             os._exit(0)
 
-        os.write(ready_fd, b"READY\\n")
+        os.write(ready_fd, b"READY\n")
         os.read(release_fd, 1)
         os._exit(0)
     except BaseException as exc:
         try:
-            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\\n".encode())
+            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\n".encode())
         finally:
             os._exit(2)
 
@@ -152,9 +152,9 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             os.mkdir(nested_source)
             os.mkdir(os.path.join(source, "nested"))
             with open(os.path.join(source, "probe.txt"), "wb") as stream:
-                stream.write(b"outer mount namespace provenance probe\\n")
+                stream.write(b"outer mount namespace provenance probe\n")
             with open(os.path.join(nested_source, "nested-probe.txt"), "wb") as stream:
-                stream.write(b"nested mount namespace provenance probe\\n")
+                stream.write(b"nested mount namespace provenance probe\n")
 
             ready_read, ready_write = os.pipe()
             release_read, release_write = os.pipe()
