@@ -233,6 +233,13 @@ class TestVerifiedEngineSession(unittest.TestCase):
         errors = opened.session.close()
         self.assertTrue(any("identity changed" in item for item in errors))
 
+    def test_rejects_http_connection_socket_replacement_on_close(self):
+        opened, _, connection = _run()
+        self.assertTrue(opened.valid, opened.diagnostics)
+        connection.sock = FakeSocket(struct.pack("3i", 4321, 0, 0))
+        errors = opened.session.close()
+        self.assertTrue(any("no longer references" in item for item in errors))
+
     def test_rejects_socket_replacement_on_close(self):
         before = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o660, st_uid=0,
                                  st_dev=8, st_ino=99)
