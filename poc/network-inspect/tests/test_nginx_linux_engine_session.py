@@ -281,7 +281,7 @@ class TestVerifiedEngineSession(unittest.TestCase):
         command = json.loads(connection.requests[3][2])["Cmd"]
         self.assertEqual(command[:2], ["sh", "-c"])
         self.assertEqual(command[-1], "/etc/nginx/stream.conf")
-        self.assertIn("/proc/$/ns/mnt", command[2])
+        self.assertIn("/proc/" + chr(36) + chr(36) + "/ns/mnt", command[2])
         opened.session.close()
 
     def test_stat_path_snapshot_rejects_non_normalized_paths(self):
