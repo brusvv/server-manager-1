@@ -257,5 +257,25 @@ class TestVerifiedEngineSession(unittest.TestCase):
         self.assertIsNone(fake_socket.connected_path)
 
 
+    def test_reads_mountinfo_with_fixed_read_only_command(self):
+        mountinfo = b"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        opened, _, connection = _run(extra_responses=_exec_responses(stdout=mountinfo))
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.run_mountinfo()
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(result.stdout, mountinfo)
+        self.assertEqual(json.loads(connection.requests[3][2])["Cmd"],
+                         ["cat", "/proc/self/mountinfo"])
+        opened.session.close()
+
+    def test_mountinfo_output_is_bounded(self):
+        oversized = b"x" * (256 * 1024 + 1)
+        opened, _, _ = _run(extra_responses=_exec_responses(stdout=oversized))
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.run_mountinfo()
+        self.assertFalse(result.valid)
+        self.assertTrue(any("exceeds limit" in item for item in result.diagnostics))
+        opened.session.close()
+
 if __name__ == "__main__":
     unittest.main()

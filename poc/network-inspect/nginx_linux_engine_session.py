@@ -29,6 +29,7 @@ _CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _EXEC_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_STAT_OUTPUT_BYTES = 64 * 1024
+_MAX_MOUNTINFO_OUTPUT_BYTES = 256 * 1024
 _STAT_FORMAT = "%f %u %g %d %i"
 
 
@@ -49,7 +50,7 @@ class EngineSessionOpenResult:
     diagnostics: tuple[str, ...]
 
 
-def _decode_multiplexed_stream(payload: bytes) -> tuple[bytes, bytes]:
+def _decode_multiplexed_stream(payload: bytes, *, max_bytes: int = _MAX_STAT_OUTPUT_BYTES) -> tuple[bytes, bytes]:
     """Decode Docker's 8-byte framed stdout/stderr stream (TTY=false)."""
     if not isinstance(payload, bytes):
         raise ValueError("Docker exec stream must be bytes")
@@ -64,7 +65,7 @@ def _decode_multiplexed_stream(payload: bytes) -> tuple[bytes, bytes]:
             raise ValueError("Docker exec stream frame has nonzero reserved bytes")
         frame_size = struct.unpack(">I", payload[offset + 4:offset + 8])[0]
         offset += 8
-        if frame_size > _MAX_STAT_OUTPUT_BYTES or offset + frame_size > len(payload):
+        if frame_size > max_bytes or offset + frame_size > len(payload):
             raise ValueError("Docker exec stream frame size is invalid or exceeds limit")
         frame = payload[offset:offset + frame_size]
         offset += frame_size
@@ -74,7 +75,7 @@ def _decode_multiplexed_stream(payload: bytes) -> tuple[bytes, bytes]:
             stderr.extend(frame)
         else:
             raise ValueError("Docker exec stream contains an unknown stream type")
-        if len(stdout) + len(stderr) > _MAX_STAT_OUTPUT_BYTES:
+        if len(stdout) + len(stderr) > max_bytes:
             raise ValueError("Docker exec output exceeds size limit")
     return bytes(stdout), bytes(stderr)
 
@@ -161,8 +162,11 @@ class VerifiedEngineSession:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"Engine API {path} returned invalid JSON") from exc
 
-    def _run_stat(self, argv: list[str]) -> EngineExecResult:
-        """Private constrained exec path; callers cannot supply arbitrary argv."""
+    def _run_fixed_readonly_exec(
+        self, argv: list[str], *, operation: str,
+        max_output_bytes: int = _MAX_STAT_OUTPUT_BYTES,
+    ) -> EngineExecResult:
+        """Execute one internal fixed read-only command; never accepts caller argv."""
         try:
             create = self._request_json(
                 "POST",
@@ -185,9 +189,9 @@ class VerifiedEngineSession:
                 "POST",
                 f"/v{self.engine_result.api_version}/exec/{exec_id}/start",
                 body=json.dumps({"Detach": False, "Tty": False}).encode("utf-8"),
-                max_bytes=_MAX_STAT_OUTPUT_BYTES + 1024,
+                max_bytes=max_output_bytes + 1024,
             )
-            stdout, stderr = _decode_multiplexed_stream(stream)
+            stdout, stderr = _decode_multiplexed_stream(stream, max_bytes=max_output_bytes)
 
             inspect = self._request_json(
                 "GET", f"/v{self.engine_result.api_version}/exec/{exec_id}/json"
@@ -202,28 +206,28 @@ class VerifiedEngineSession:
             if exit_code != 0:
                 return EngineExecResult(
                     False, exit_code, stdout, stderr,
-                    (f"stat exec exited with code {exit_code}",),
+                    (f"{operation} exec exited with code {exit_code}",),
                 )
             if stderr:
                 return EngineExecResult(
                     False, exit_code, stdout, stderr,
-                    ("stat exec produced stderr despite a successful exit",),
+                    (f"{operation} exec produced stderr despite a successful exit",),
                 )
             return EngineExecResult(True, exit_code, stdout, stderr, ())
         except (OSError, ValueError, TypeError, http.client.HTTPException) as exc:
             return EngineExecResult(
                 False, None, b"", b"",
-                (f"read-only stat exec failed closed ({type(exc).__name__}): {exc}",),
+                (f"read-only {operation} exec failed closed ({type(exc).__name__}): {exc}",),
             )
         except Exception as exc:
             return EngineExecResult(
                 False, None, b"", b"",
-                (f"read-only stat exec failed closed ({type(exc).__name__})",),
+                (f"read-only {operation} exec failed closed ({type(exc).__name__})",),
             )
 
     def run_stat_version(self) -> EngineExecResult:
         """Run only the GNU-stat version probe."""
-        return self._run_stat(["stat", "--version"])
+        return self._run_fixed_readonly_exec(["stat", "--version"], operation="GNU stat")
 
     def run_stat_path(self, path: object) -> EngineExecResult:
         """Run fixed-format stat for one normalized absolute path."""
@@ -239,7 +243,19 @@ class VerifiedEngineSession:
                 False, None, b"", b"",
                 ("stat path must be a normalized absolute non-root path without control characters",),
             )
-        return self._run_stat(["stat", "-c", _STAT_FORMAT, "--", path])
+        return self._run_fixed_readonly_exec(["stat", "-c", _STAT_FORMAT, "--", path], operation="GNU stat")
+
+    def run_mountinfo(self) -> EngineExecResult:
+        """Read only this container process's mount namespace mountinfo.
+
+        The argv is fixed internally (no shell, no caller-supplied command or
+        path). Output is bounded and returned as bytes for strict UTF-8 parsing.
+        """
+        return self._run_fixed_readonly_exec(
+            ["cat", "/proc/self/mountinfo"],
+            operation="mountinfo",
+            max_output_bytes=_MAX_MOUNTINFO_OUTPUT_BYTES,
+        )
 
     def close(self) -> tuple[str, ...]:
         """Recheck peer and socket path, then close; return any trust drift."""
