@@ -69,7 +69,9 @@ class FakeHTTPConnection:
 
     def getresponse(self):
         import http.client
-        return http.client.HTTPResponse(self.sock)
+        response = http.client.HTTPResponse(self.sock)
+        response.begin()
+        return response
 
     def close(self):
         if self.sock is not None:
