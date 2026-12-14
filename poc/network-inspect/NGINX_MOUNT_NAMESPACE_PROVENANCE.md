@@ -38,8 +38,8 @@ This is a candidate only. Linux documentation describes `mnt_id` as the ID of th
 The branch now contains `tests/test_nginx_linux_mount_namespace_provenance.py`. It is deliberately excluded from ordinary CI execution and requires explicit opt-in on a disposable rootful Linux host with `CAP_SYS_ADMIN`:
 
 ```sh
-NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest \\
-  poc/network-inspect/tests/test_nginx_linux_mount_namespace_provenance.py -v
+NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest discover \
+  -s poc/network-inspect/tests -p 'test_nginx_linux_mount_namespace_provenance.py' -v
 ```
 
 The test forks a child, creates a private mount namespace, bind-mounts a temporary directory, pins the child with the existing pidfd/process-root handle, opens a file beneath `/proc/<pid>/root` using the existing `openat2` helper, reads that descriptor's ordinary `fdinfo mnt_id`, and checks that it resolves exactly once to the child-only bind mountpoint in the pinned target-process mountinfo. It also checks that the collector mountinfo does not contain that child-only mountpoint and that the child namespace differs from the collector namespace. The test revalidates the pinned process handle before completion. If namespace or mount privileges are unavailable, it reports an explicit skip.
