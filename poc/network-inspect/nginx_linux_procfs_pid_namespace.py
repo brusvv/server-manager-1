@@ -130,16 +130,16 @@ def probe_procfs_pid_namespace(
             raise ProcfsPidNamespaceError("procfs self PID does not match collector getpid()")
 
         status_before = _read_at(root_fd, "self/status", os_api=os_api)
-        _parse_nspid(status_before, expected_pid=pid)
+        nspid_before = _parse_nspid(status_before, expected_pid=pid)
         self_namespace = _open_pid_namespace(root_fd, "self/ns/pid", os_api=os_api)
         numeric_namespace = _open_pid_namespace(root_fd, f"{pid}/ns/pid", os_api=os_api)
         if self_namespace != numeric_namespace:
             raise ProcfsPidNamespaceError("procfs self and numeric PID namespace identities differ")
 
         status_after = _read_at(root_fd, "self/status", os_api=os_api)
-        _parse_nspid(status_after, expected_pid=pid)
+        nspid_after = _parse_nspid(status_after, expected_pid=pid)
         self_after = link_reader("self", dir_fd=root_fd)
-        if self_after != self_before or status_after != status_before:
+        if self_after != self_before or nspid_after != nspid_before:
             raise ProcfsPidNamespaceError("procfs self identity changed during the probe")
         if collector_pid is None and os.getpid() != pid:
             raise ProcfsPidNamespaceError("collector PID changed during procfs probe")
