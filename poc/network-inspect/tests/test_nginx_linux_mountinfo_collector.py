@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 import _loader  # noqa: F401
@@ -55,7 +56,7 @@ class TestHostMountinfoCollector(unittest.TestCase):
                 return self.identities.pop(0)
         api = SnapshotOS()
         payload = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\\n"
-        with unittest.mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value=payload):
+        with mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value=payload):
             snapshot = read_host_mountinfo_snapshot(os_api=api)
         self.assertEqual((snapshot.namespace_device, snapshot.namespace_inode), (8, 4026531840))
         self.assertEqual(snapshot.mountinfo_text, payload)
@@ -68,7 +69,7 @@ class TestHostMountinfoCollector(unittest.TestCase):
                 self.identities = [SimpleNamespace(st_dev=8, st_ino=4026531840), SimpleNamespace(st_dev=8, st_ino=4026531841)]
             def stat(self, path):
                 return self.identities.pop(0)
-        with unittest.mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value="1 0 8:1 / / rw - ext4 /dev/sda1 rw"):
+        with mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value="1 0 8:1 / / rw - ext4 /dev/sda1 rw"):
             with self.assertRaisesRegex(OSError, "namespace changed"):
                 read_host_mountinfo_snapshot(os_api=SnapshotOS())
 
