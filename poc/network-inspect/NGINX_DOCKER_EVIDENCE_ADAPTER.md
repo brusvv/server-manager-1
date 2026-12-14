@@ -2,28 +2,34 @@
 
 **Status:** read-only adapter for the experimental POC. It is not connected to the installer, CLI, Compose, or any production execution path.
 
-## What it runs
+## Collection sequence
 
-For one explicitly supplied, full 64-character Docker container ID, the adapter issues exactly three commands, in order:
+For one explicitly supplied, full 64-character Docker container ID, the adapter:
 
-1. \`docker inspect --type container --format '{{json .}}' FULL_ID\`
-2. \`docker exec FULL_ID nginx -T\`
-3. The same \`docker inspect\` again.
+1. Runs Docker inspect and validates the running container identity, start time, restart count, and mount list.
+2. Collects the exact runtime include path inside the container using the GNU-stat collector.
+3. Runs `docker exec FULL_ID nginx -T`.
+4. Collects the same runtime include path again.
+5. Repeats Docker inspect and compares container identity, lifecycle, and mount metadata.
+6. Requires the before/after filesystem inspections to be identical and passes the validated filesystem evidence, mount data, and `nginx -T` output to Runtime Preflight.
 
-Commands are passed as argument arrays; no shell is invoked. The adapter does not accept a mutable container name or short ID. It requires the container to be running and checks the same full ID, \`StartedAt\`, \`RestartCount\`, and mount list before and after \`nginx -T\`. Any failure or lifecycle/mount change blocks the result.
+Each GNU-stat collection probes `stat --version` and performs two identical component walks. The adapter therefore gathers four component walks around `nginx -T`. It fails closed if GNU coreutils stat is absent, any component is a symlink/non-directory parent, metadata changes, or any Docker/NGINX command fails.
 
-The captured Docker mount list and \`nginx -T\` output are then passed to the pure runtime preflight from [NGINX_RUNTIME_PREFLIGHT.md](./NGINX_RUNTIME_PREFLIGHT.md).
+## Command safety
 
-## Safety boundary
+Commands are passed as argument arrays; no shell is invoked. The adapter does not accept a mutable container name or short ID. It uses only:
 
-- Only Docker inspect and \`docker exec ... nginx -T\` are issued.
-- No shell, Docker socket API, file writes, container lifecycle operations, config changes, reloads, backups, or rollback.
-- Tests use an injected fake command runner; CI never contacts Docker.
-- Command timeout is 20 seconds, delegated to the existing shared \`run_command.run()\` primitive.
-- Any command execution failure, invalid JSON, non-running container, invalid ID, missing mount list, or before/after lifecycle difference returns \`BLOCKED\`.
+- `docker inspect --type container --format '{{json .}}' FULL_ID`
+- `docker exec FULL_ID stat --version`
+- `docker exec FULL_ID stat -c '%f %u %g %d %i' -- PATH_COMPONENT`
+- `docker exec FULL_ID nginx -T`
+
+No shell, Docker socket API, file writes, container lifecycle operations, config changes, reloads, backups, or rollback occur. Tests use an injected fake command runner; CI never contacts Docker. Each command has a 20-second timeout.
 
 ## Limitations
 
-This narrows but does not eliminate time-of-check/time-of-use risk. It cannot prove the Docker daemon is trusted, that the CLI context points at the intended host, that the NGINX master serving traffic is the same process, or that the output is untruncated. It does not inspect filesystem objects, symlinks, permissions, mount shadowing, NGINX listen/map/upstream collisions, or complete NGINX grammar. It does not prove that the include is safe to modify.
+This narrows but does not eliminate time-of-check/time-of-use risk. Docker exec does not provide descriptor-relative traversal. The adapter cannot prove the Docker daemon is trusted, that the CLI context points at the local host, that the NGINX master serving traffic is the same process, or that output is untruncated.
 
-A \`SAFE_TO_CONSIDER\` result is still only a read-only evidence result, not apply authorization.
+It checks container-side filesystem evidence only. It does not compare host/container inode values because Docker daemon locality is not established; a remote Docker context would make local-host inode comparison invalid. Host-side evidence and daemon provenance are future gates.
+
+A `SAFE_TO_CONSIDER` result is still only a read-only evidence result, not apply authorization.
