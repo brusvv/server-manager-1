@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 import _loader  # noqa: F401
-from nginx_linux_process_root import open_process_root_handle
+from nginx_linux_process_root import ProcessRootError, open_process_root_handle
 from nginx_linux_container_path import _openat2_syscall
 from nginx_linux_mountinfo_collector import read_host_mountinfo
 
@@ -169,6 +169,9 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             os.close(release_read)
             handle = None
             opened = []
+            child_released = False
+            release_write_open = True
+            child_waited = False
             try:
                 status = os.read(ready_read, 512).decode("utf-8", "replace").strip()
                 if status.startswith("SKIP "):
@@ -262,6 +265,16 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     f"nested_bind_mnt_id={nested_mount_id} "
                     f"root_optional_fields={root_entry[2]}"
                 )
+
+                os.write(release_write, b"x")
+                os.close(release_write)
+                release_write_open = False
+                child_released = True
+                _pid, wait_status = os.waitpid(pid, 0)
+                child_waited = True
+                self.assertEqual(os.waitstatus_to_exitcode(wait_status), 0)
+                with self.assertRaisesRegex(ProcessRootError, "target process exited"):
+                    handle.revalidate()
             finally:
                 for descriptor in reversed(opened):
                     try:
@@ -270,18 +283,21 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                         pass
                 if handle is not None:
                     handle.close()
-                try:
-                    os.write(release_write, b"x")
-                except OSError:
-                    pass
-                os.close(release_write)
+                if not child_released:
+                    try:
+                        os.write(release_write, b"x")
+                    except OSError:
+                        pass
+                if release_write_open:
+                    os.close(release_write)
                 os.close(ready_read)
-                try:
-                    _pid, wait_status = os.waitpid(pid, 0)
-                    if os.waitstatus_to_exitcode(wait_status) not in (0,):
-                        self.fail("mount-namespace child exited abnormally")
-                except ChildProcessError:
-                    pass
+                if not child_waited:
+                    try:
+                        _pid, wait_status = os.waitpid(pid, 0)
+                        if os.waitstatus_to_exitcode(wait_status) not in (0,):
+                            self.fail("mount-namespace child exited abnormally")
+                    except ChildProcessError:
+                        pass
 
 
 if __name__ == "__main__":
