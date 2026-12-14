@@ -74,7 +74,7 @@ class TestProcParsers(unittest.TestCase):
     def test_stat_parser_handles_spaces_and_parentheses_in_comm(self):
         # Tail fields start at field 3; field 22 is tail index 19.
         tail = "S " + " ".join(str(i) for i in range(1, 21))
-        self.assertEqual(_parse_proc_stat_start_time(f"123 (daemon (worker)) {tail}"), 20)
+        self.assertEqual(_parse_proc_stat_start_time(f"123 (daemon (worker)) {tail}"), 19)
 
     def test_stat_parser_rejects_missing_start_time(self):
         with self.assertRaises(ValueError):
@@ -223,7 +223,7 @@ class TestReadProcessSnapshot(unittest.TestCase):
                 readlink=lambda _path: "/usr/bin/dockerd",
             )
             self.assertEqual(snapshot.pid, 4321)
-            self.assertEqual(snapshot.start_time_ticks, 20)
+            self.assertEqual(snapshot.start_time_ticks, 19)
             self.assertEqual(snapshot.argv0, "/usr/bin/dockerd")
             self.assertEqual(snapshot.effective_uid, 0)
 
