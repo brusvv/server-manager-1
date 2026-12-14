@@ -85,6 +85,8 @@ class HostEvidenceEnvelope:
     container_filesystem_profiles: tuple[FilesystemProfile, ...]
     host_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
     container_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
+    host_mountinfo_before_samples: tuple[MountInfoSnapshotEvidence, ...]
+    container_mountinfo_before_samples: tuple[MountInfoSnapshotEvidence, ...]
     host_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
     container_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
     host_filesystem_namespace_samples: tuple[MountNamespaceIdentity, ...]
@@ -155,9 +157,9 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 6 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 6")
-    if envelope.protocol_version != 6 or isinstance(envelope.protocol_version, bool):
+    if request.protocol_version != 7 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 7")
+    if envelope.protocol_version != 7 or isinstance(envelope.protocol_version, bool):
         errors.append("envelope protocol_version must be integer 6")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
@@ -340,6 +342,28 @@ def validate_host_evidence_envelope(
             continue
         if samples[0] != samples[1]:
             errors.append(f"{label} changed between observations")
+
+    # Protocol v7 brackets every path-inspection sample with mountinfo.
+    # The existing *_mountinfo_samples arrays are the after snapshots;
+    # *_mountinfo_before_samples carry the corresponding before snapshots.
+    for label, before_samples, after_samples in (
+        ("host_mountinfo", envelope.host_mountinfo_before_samples, envelope.host_mountinfo_samples),
+        ("container_mountinfo", envelope.container_mountinfo_before_samples, envelope.container_mountinfo_samples),
+    ):
+        if not isinstance(before_samples, tuple) or len(before_samples) != 2:
+            errors.append(f"{label}_before_samples must contain exactly two immutable snapshots")
+            continue
+        if not isinstance(after_samples, tuple) or len(after_samples) != 2:
+            errors.append(f"{label}_after_samples must contain exactly two immutable snapshots")
+            continue
+        for index, (before, after) in enumerate(zip(before_samples, after_samples)):
+            if not isinstance(before, MountInfoSnapshotEvidence) or not isinstance(after, MountInfoSnapshotEvidence):
+                errors.append(f"{label} sample {index + 1} must contain valid before/after snapshots")
+                continue
+            if before.namespace_identity != after.namespace_identity:
+                errors.append(f"{label} sample {index + 1} namespace identity changed around filesystem inspection")
+            if before.mountinfo_text != after.mountinfo_text:
+                errors.append(f"{label} sample {index + 1} mount table changed around filesystem inspection")
 
     for label, snapshots, namespace_samples, profiles, expected_path in (
         ("host_mountinfo_samples", envelope.host_mountinfo_samples, envelope.host_mount_namespace_samples, envelope.host_filesystem_profiles, envelope.host_include_path),

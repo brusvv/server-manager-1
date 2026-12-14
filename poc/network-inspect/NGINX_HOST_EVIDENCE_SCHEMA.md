@@ -9,12 +9,12 @@
 - `HostEvidenceRequest` — expected host, Engine socket, full container ID, and host/runtime include paths, bound to a collection UUID and 256-bit nonce.
 - `EnginePeerIdentity` — PID, process start-time ticks, effective UID/GID, and executable path observed by a future collector.
 - `BindMountEvidence` — mount type, source, destination, and RW metadata.
-- `HostEvidenceEnvelope` — request bindings plus Engine/container/mount identity, primary filesystem inspections, two host and two container identity samples, two host and two container filesystem profiles, and monotonic collection timestamps.
+- `HostEvidenceEnvelope` — request bindings plus Engine/container/mount identity, primary filesystem inspections, two host and two container identity samples, two host and two container filesystem profiles, before/after mountinfo snapshots for each of the two path samples, and monotonic collection timestamps.
 - `HostEvidenceValidation` — validation result and diagnostics.
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version 6;
+- strict record types and protocol version 7;
 - two stable mount-namespace identity samples per side; host and container identities need not differ;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
@@ -47,9 +47,9 @@ The nonce is a request/response binding field here, not an authentication mechan
 
 The unit tests cover valid evidence; mismatched nonce, collection ID, host ID, socket, container ID, mount type and mount-derived path; invalid filesystem inspection; OverlayFS and cross-device profile rejection; mount-profile drift; repeated host/container identity drift; path-sample namespace mismatch; malformed peer metadata; protocol version; and reversed collection timestamps.
 
-## Profile, identity, mountinfo, and path provenance — protocol version 6
+## Profile, identity, mountinfo, and path provenance — protocol version 7
 
-Protocol version 6 retains the v5 mountinfo provenance records and adds filesystem-inspection namespace bindings. The host collector brackets each filesystem path walk with mount-namespace identity reads. Every container `stat` operation returns its metadata together with the shell process's namespace identity before and after the operation; all component observations and both repeated walks must remain in one namespace. The envelope carries two host filesystem namespace identities and four container filesystem namespace identities (two per repeated path walk). The validator independently requires every path-inspection identity to equal the namespace identity of its corresponding mountinfo snapshot. This binds the filesystem identity observations, profile observations, and mountinfo records to the same namespace identity, without claiming that the mount table or filesystem remained atomic during collection.
+Protocol version 6 retains the v5 mountinfo provenance records and adds filesystem-inspection namespace bindings. The host collector brackets each filesystem path walk with mount-namespace identity reads. Every container `stat` operation returns its metadata together with the shell process's namespace identity before and after the operation; all component observations and both repeated walks must remain in one namespace. The envelope carries two host filesystem namespace identities and four container filesystem namespace identities (two per repeated path walk). The validator independently requires every path-inspection identity to equal the namespace identity of its corresponding mountinfo snapshot. This binds the filesystem identity observations, profile observations, and mountinfo records to the same namespace identity, Protocol v7 additionally captures mountinfo immediately before and after each host/container path sample. The validator requires exact equality of the before/after namespace identity and raw mountinfo text, and independently recomputes profiles from the after snapshots. This detects endpoint differences around each inspection but does not prove that no transient mount change occurred between the two snapshots.
 
 ## Next stages
 

@@ -140,6 +140,8 @@ def collect_local_host_evidence_transaction(
     container_profiles: list[FilesystemProfile] = []
     host_namespace_samples: list[MountNamespaceIdentity] = []
     container_namespace_samples: list[MountNamespaceIdentity] = []
+    host_mountinfo_before_samples: list[MountInfoSnapshotEvidence] = []
+    container_mountinfo_before_samples: list[MountInfoSnapshotEvidence] = []
     host_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
     container_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
     host_filesystem_namespace_samples: list[MountNamespaceIdentity] = []
@@ -169,6 +171,24 @@ def collect_local_host_evidence_transaction(
         # Keep the exact same verified Engine session open across both
         # independent container observations and both host observations.
         for sample_index in range(2):
+            # Capture mount table immediately before the repeated container path walk.
+            try:
+                before_result = session.run_mountinfo_snapshot()
+                if not isinstance(before_result, EngineExecResult) or not before_result.valid:
+                    raise RuntimeError("container mountinfo before snapshot failed")
+                before_snapshot = _parse_container_mountinfo_snapshot(before_result.stdout)
+                before_identity = MountNamespaceIdentity(
+                    before_snapshot.namespace_device, before_snapshot.namespace_inode
+                )
+                container_mountinfo_before_samples.append(
+                    MountInfoSnapshotEvidence(before_identity, before_snapshot.mountinfo_text)
+                )
+            except Exception as exc:
+                diagnostics.append(
+                    f"container mountinfo before snapshot {sample_index + 1} failed closed ({type(exc).__name__})"
+                )
+                break
+
             container_result = collect_container_path_on_open_engine_session(
                 session=session,
                 path=expected_runtime_path,
@@ -217,6 +237,13 @@ def collect_local_host_evidence_transaction(
             container_identity = MountNamespaceIdentity(container_snapshot.namespace_device, container_snapshot.namespace_inode)
             container_namespace_samples.append(container_identity)
             container_mountinfo_samples.append(MountInfoSnapshotEvidence(container_identity, container_snapshot.mountinfo_text))
+            before_evidence = container_mountinfo_before_samples[sample_index]
+            if (
+                before_evidence.namespace_identity != container_identity
+                or before_evidence.mountinfo_text != container_snapshot.mountinfo_text
+            ):
+                diagnostics.append(f"container mount table changed around filesystem sample {sample_index + 1}")
+                break
             container_profiles.append(inspect_filesystem_profile(expected_runtime_path, container_snapshot.mountinfo_text))
 
             if sample_index == 0:
@@ -237,6 +264,15 @@ def collect_local_host_evidence_transaction(
                 break
             try:
                 host_namespace_before = host_namespace_reader()
+                host_snapshot_before = host_mountinfo_snapshot_reader()
+                if not isinstance(host_snapshot_before, HostMountInfoSnapshot):
+                    raise TypeError("host before snapshot reader returned an invalid result")
+                host_before_identity = MountNamespaceIdentity(
+                    host_snapshot_before.namespace_device, host_snapshot_before.namespace_inode
+                )
+                host_mountinfo_before_samples.append(
+                    MountInfoSnapshotEvidence(host_before_identity, host_snapshot_before.mountinfo_text)
+                )
                 host_result = host_collector(
                     binding.binding.mapping.host_path,
                     expected_uid=expected_uid,
@@ -276,12 +312,15 @@ def collect_local_host_evidence_transaction(
             try:
                 host_snapshot = host_mountinfo_snapshot_reader()
                 if not isinstance(host_snapshot, HostMountInfoSnapshot):
-                    raise TypeError("host snapshot reader returned an invalid result")
+                    raise TypeError("host after snapshot reader returned an invalid result")
                 host_identity = MountNamespaceIdentity(host_snapshot.namespace_device, host_snapshot.namespace_inode)
                 host_namespace_samples.append(host_identity)
                 host_mountinfo_samples.append(MountInfoSnapshotEvidence(host_identity, host_snapshot.mountinfo_text))
+                if host_before_identity != host_identity or host_snapshot_before.mountinfo_text != host_snapshot.mountinfo_text:
+                    diagnostics.append(f"host mount table changed around filesystem sample {sample_index + 1}")
+                    break
             except Exception as exc:
-                diagnostics.append(f"host mountinfo snapshot {sample_index + 1} failed closed ({type(exc).__name__})")
+                diagnostics.append(f"host mountinfo after snapshot {sample_index + 1} failed closed ({type(exc).__name__})")
                 break
             host_profiles.append(inspect_filesystem_profile(binding.binding.mapping.host_path, host_snapshot.mountinfo_text))
 
@@ -349,7 +388,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=6,
+        protocol_version=7,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -383,6 +422,8 @@ def collect_local_host_evidence_transaction(
         container_filesystem_profiles=tuple(container_profiles),
         host_mount_namespace_samples=tuple(host_namespace_samples),
         container_mount_namespace_samples=tuple(container_namespace_samples),
+        host_mountinfo_before_samples=tuple(host_mountinfo_before_samples),
+        container_mountinfo_before_samples=tuple(container_mountinfo_before_samples),
         host_mountinfo_samples=tuple(host_mountinfo_samples),
         container_mountinfo_samples=tuple(container_mountinfo_samples),
         host_filesystem_namespace_samples=tuple(host_filesystem_namespace_samples),
