@@ -103,7 +103,7 @@ def _envelope(**changes):
         "host_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 4,
         "host_mount_id_samples": ((1, 36, 36, 36),) * 2,
-        "container_mount_id_samples": ((1, 1, 41, 41, 41),) * 4,
+        "container_mount_id_samples": ((1, 1, 1, 41, 41),) * 4,
         "collection_started_monotonic_ns": 100,
         "collection_finished_monotonic_ns": 200,
     }
@@ -288,7 +288,7 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertTrue(any("mount ID does not match mountinfo" in item for item in result.diagnostics))
 
     def test_container_mount_id_samples_must_cover_both_walks(self):
-        result = validate_host_evidence_envelope(_request(), _envelope(container_mount_id_samples=((1, 1, 41, 41, 41),) * 2))
+        result = validate_host_evidence_envelope(_request(), _envelope(container_mount_id_samples=((1, 1, 1, 41, 41),) * 2))
         self.assertFalse(result.valid)
         self.assertTrue(any("exactly 4 component-aligned mount ID samples" in item for item in result.diagnostics))
     def test_namespace_identity_drift_is_rejected(self):

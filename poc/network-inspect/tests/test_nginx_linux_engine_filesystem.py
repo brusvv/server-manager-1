@@ -40,6 +40,7 @@ class FakeSession:
     def run_stat_path_snapshot(self, path):
         result = self.run_stat_path(path)
         device, inode = self.namespace_results.pop(0)
+        mount_id = self.mount_id_results.pop(0) if self.mount_id_results is not None else (41 if path == "/etc/nginx" or path.startswith("/etc/nginx/") else 1)
         if not result.valid:
             return result
         output = f"SMST2 {device} {inode} {mount_id}\n".encode() + result.stdout + f"SMST2-END {device} {inode}\n".encode()
