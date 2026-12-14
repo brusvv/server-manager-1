@@ -131,7 +131,14 @@ def _child_mount_namespace(
             os._exit(0)
 
         os.write(ready_fd, b"READY\n")
-        os.read(release_fd, 1)
+        command = os.read(release_fd, 1)
+        if command == b"n":
+            if unshare(CLONE_NEWNS) != 0:
+                error = ctypes.get_errno()
+                os.write(ready_fd, f"ERROR second unshare: errno={error}\n".encode())
+                os._exit(2)
+            os.write(ready_fd, b"NAMESPACE_CHANGED\n")
+            os.read(release_fd, 1)
         os._exit(0)
     except BaseException as exc:
         try:
@@ -265,6 +272,12 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     f"nested_bind_mnt_id={nested_mount_id} "
                     f"root_optional_fields={root_entry[2]}"
                 )
+
+                os.write(release_write, b"n")
+                namespace_status = os.read(ready_read, 512).decode("utf-8", "replace").strip()
+                self.assertEqual(namespace_status, "NAMESPACE_CHANGED", namespace_status)
+                with self.assertRaisesRegex(ProcessRootError, "mount namespace changed"):
+                    handle.revalidate()
 
                 os.write(release_write, b"x")
                 os.close(release_write)
