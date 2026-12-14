@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from nginx_linux_engine_api import EngineAPIResult
+from nginx_linux_engine_api import EngineAPIResult, EngineMount
 from nginx_linux_engine_peer import SUPPORTED_DOCKER_EXECUTABLES
 from nginx_mount_mapping import BindMountMapping, resolve_bind_mount_mapping
 from nginx_host_evidence import EnginePeerIdentity
@@ -80,7 +80,6 @@ def bind_engine_mount_to_expected_paths(
                                         ("Engine API mounts must be an immutable tuple",))
     mounts = []
     for index, mount in enumerate(engine_result.mounts):
-        from nginx_linux_engine_api import EngineMount
         if not isinstance(mount, EngineMount):
             return EngineMountBindingResult(False, None,
                                             (f"Engine mount record {index} has an unsupported shape",))
