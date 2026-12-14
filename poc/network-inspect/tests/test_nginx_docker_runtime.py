@@ -123,7 +123,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
         self.assertTrue(result.valid)
         self.assertEqual(result.preflight.filesystem_inspection.path, RUNTIME)
         self.assertEqual(runner.inspect_calls, 2)
-        self.assertEqual(runner.stat_calls, 16)
+        self.assertEqual(runner.stat_calls, 20)
         self.assertEqual(runner.calls[0][0][:2], ["docker", "inspect"])
         self.assertEqual(runner.calls[-1][0][:2], ["docker", "inspect"])
         self.assertIn(["docker", "exec", CONTAINER, "nginx", "-T"], [x[0] for x in runner.calls])
@@ -195,7 +195,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
         self.assertEqual(runner.stat_calls, 2)
 
     def test_filesystem_change_across_nginx_dump_blocks(self):
-        result, runner = _run(stat_change_after=8)
+        result, runner = _run(stat_change_after=10)
         self.assertEqual(result.status, BLOCKED)
         self.assertTrue(any("metadata changed across nginx -T" in item for item in result.diagnostics))
 
@@ -204,7 +204,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
         result, runner = _run(runner)
         self.assertEqual(result.status, BLOCKED)
         self.assertEqual(runner.inspect_calls, 2)
-        self.assertEqual(runner.stat_calls, 16)
+        self.assertEqual(runner.stat_calls, 20)
         self.assertTrue(any("nginx -T" in item for item in result.diagnostics))
 
     def test_restart_during_collection_blocks(self):
@@ -232,7 +232,7 @@ class TestDockerNginxEvidence(unittest.TestCase):
         runner = FakeRunner(inspect_failure_at=2)
         result, runner = _run(runner)
         self.assertEqual(result.status, BLOCKED)
-        self.assertEqual(runner.stat_calls, 16)
+        self.assertEqual(runner.stat_calls, 20)
 
     def test_runner_exception_blocks_without_leaking_exception(self):
         class RaisingRunner:
