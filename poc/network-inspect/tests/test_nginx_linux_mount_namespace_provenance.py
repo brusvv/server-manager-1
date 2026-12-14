@@ -44,7 +44,7 @@ def _mountinfo_entries(text: str):
             raise ValueError("malformed mountinfo separator in integration snapshot")
         mount_id = int(fields[0])
         mountpoint = fields[4]
-        for encoded, decoded in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
+        for encoded, decoded in ((r"\\040", " "), (r"\\011", "\\t"), (r"\\012", "\\n"), (r"\\134", "\\\\")):
             mountpoint = mountpoint.replace(encoded, decoded)
         entries.append((mount_id, mountpoint, tuple(fields[6:separator])))
     return entries
@@ -91,15 +91,20 @@ def _fdinfo_mount_id(fd: int) -> int:
     return int(matches[0])
 
 
-def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: int) -> None:
-    """Fork child: create a private mount namespace and bind source on target."""
+def _child_mount_namespace(
+    source: str, target: str, nested_source: str, ready_fd: int, release_fd: int
+) -> None:
+    """Fork child: create a private namespace with outer and nested bind mounts."""
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         unshare = libc.unshare
         unshare.argtypes = [ctypes.c_int]
         unshare.restype = ctypes.c_int
         mount = libc.mount
-        mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+        mount.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.c_ulong, ctypes.c_char_p,
+        ]
         mount.restype = ctypes.c_int
 
         CLONE_NEWNS = 0x00020000
@@ -109,37 +114,47 @@ def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: 
 
         if unshare(CLONE_NEWNS) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP unshare: errno={error}\n".encode())
+            os.write(ready_fd, f"SKIP unshare: errno={error}\\n".encode())
             os._exit(0)
         if mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP make-private: errno={error}\n".encode())
+            os.write(ready_fd, f"SKIP make-private: errno={error}\\n".encode())
             os._exit(0)
         if mount(os.fsencode(source), os.fsencode(target), None, MS_BIND | MS_REC, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP bind-mount: errno={error}\n".encode())
+            os.write(ready_fd, f"SKIP outer bind-mount: errno={error}\\n".encode())
+            os._exit(0)
+        nested_target = os.path.join(target, "nested")
+        if mount(os.fsencode(nested_source), os.fsencode(nested_target), None, MS_BIND, None) != 0:
+            error = ctypes.get_errno()
+            os.write(ready_fd, f"SKIP nested bind-mount: errno={error}\\n".encode())
             os._exit(0)
 
-        os.write(ready_fd, b"READY\n")
+        os.write(ready_fd, b"READY\\n")
         os.read(release_fd, 1)
         os._exit(0)
     except BaseException as exc:
         try:
-            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\n".encode())
+            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\\n".encode())
         finally:
             os._exit(2)
 
 
 @unittest.skipUnless(_SUPPORTED and _RUN, "opt-in rootful Linux mount-namespace integration test")
 class TestMountNamespaceProvenance(unittest.TestCase):
-    def test_host_opened_descriptor_mnt_id_resolves_in_target_process_mountinfo(self):
+    def test_host_opened_descriptors_resolve_in_target_process_mountinfo(self):
         with tempfile.TemporaryDirectory(prefix="network-inspect-mntns-") as temporary:
             source = os.path.join(temporary, "source")
             target = os.path.join(temporary, "target")
+            nested_source = os.path.join(temporary, "nested-source")
             os.mkdir(source)
             os.mkdir(target)
+            os.mkdir(nested_source)
+            os.mkdir(os.path.join(source, "nested"))
             with open(os.path.join(source, "probe.txt"), "wb") as stream:
-                stream.write(b"mount namespace provenance probe\n")
+                stream.write(b"outer mount namespace provenance probe\\n")
+            with open(os.path.join(nested_source, "nested-probe.txt"), "wb") as stream:
+                stream.write(b"nested mount namespace provenance probe\\n")
 
             ready_read, ready_write = os.pipe()
             release_read, release_write = os.pipe()
@@ -147,7 +162,7 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             if pid == 0:
                 os.close(ready_read)
                 os.close(release_write)
-                _child_mount_namespace(source, target, ready_write, release_read)
+                _child_mount_namespace(source, target, nested_source, ready_write, release_read)
                 os._exit(2)
 
             os.close(ready_write)
@@ -168,53 +183,84 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     "test child did not enter a distinct mount namespace",
                 )
 
-                target_fd = _openat2_syscall(
-                    handle.root_fd, "target", is_directory=True
-                )
+                target_fd = _openat2_syscall(handle.root_fd, "target", is_directory=True)
                 opened.append(target_fd)
-                probe_fd = _openat2_syscall(
+                outer_probe_fd = _openat2_syscall(
                     target_fd, "probe.txt", is_directory=False
                 )
-                opened.append(probe_fd)
+                opened.append(outer_probe_fd)
+                nested_fd = _openat2_syscall(
+                    target_fd, "nested", is_directory=True
+                )
+                opened.append(nested_fd)
+                nested_probe_fd = _openat2_syscall(
+                    nested_fd, "nested-probe.txt", is_directory=False
+                )
+                opened.append(nested_probe_fd)
 
                 root_mount_id = _fdinfo_mount_id(handle.root_fd)
-                ordinary_mount_id = _fdinfo_mount_id(probe_fd)
-                target_entries_before = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
-                collector_entries = _mountinfo_entries(read_host_mountinfo())
-                target_entries_after = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
+                outer_mount_id = _fdinfo_mount_id(outer_probe_fd)
+                nested_mount_id = _fdinfo_mount_id(nested_probe_fd)
+                self.assertNotEqual(outer_mount_id, nested_mount_id)
 
-                target_mountpoint = os.path.join(temporary, "target")
-                target_matches = [entry for entry in target_entries_before if entry[0] == ordinary_mount_id]
-                self.assertEqual(
-                    len(target_matches), 1,
-                    f"fdinfo mnt_id={ordinary_mount_id} did not resolve exactly once in target mountinfo",
+                target_entries_before = _mountinfo_entries(
+                    _read_pinned_mountinfo(handle.proc_fd)
                 )
-                self.assertEqual(
-                    target_matches[0][1], target_mountpoint,
-                    "descriptor mnt_id resolved to an unexpected target mountpoint",
+                collector_entries = _mountinfo_entries(read_host_mountinfo())
+                target_entries_after = _mountinfo_entries(
+                    _read_pinned_mountinfo(handle.proc_fd)
                 )
-                root_matches = [entry for entry in target_entries_before if entry[0] == root_mount_id]
+
+                expected_mountpoints = {
+                    root_mount_id: "/",
+                    outer_mount_id: os.path.join(temporary, "target"),
+                    nested_mount_id: os.path.join(temporary, "target", "nested"),
+                }
+                for mount_id, expected_mountpoint in expected_mountpoints.items():
+                    matches = [entry for entry in target_entries_before if entry[0] == mount_id]
+                    self.assertEqual(
+                        len(matches), 1,
+                        f"fdinfo mnt_id={mount_id} did not resolve exactly once in target mountinfo",
+                    )
+                    self.assertEqual(
+                        matches[0][1], expected_mountpoint,
+                        f"fdinfo mnt_id={mount_id} resolved to an unexpected mountpoint",
+                    )
+
+                stable_ids = set(expected_mountpoints)
+                before_by_id = {
+                    entry[0]: entry[1:] for entry in target_entries_before
+                    if entry[0] in stable_ids
+                }
+                after_by_id = {
+                    entry[0]: entry[1:] for entry in target_entries_after
+                    if entry[0] in stable_ids
+                }
                 self.assertEqual(
-                    len(root_matches), 1,
-                    f"root fdinfo mnt_id={root_mount_id} did not resolve exactly once in target mountinfo",
+                    before_by_id, after_by_id,
+                    "target mountinfo changed during the descriptor probe",
                 )
-                self.assertEqual(root_matches[0][1], "/")
-                stable_ids = {root_mount_id, ordinary_mount_id}
-                before_by_id = {entry[0]: entry[1:] for entry in target_entries_before if entry[0] in stable_ids}
-                after_by_id = {entry[0]: entry[1:] for entry in target_entries_after if entry[0] in stable_ids}
-                self.assertEqual(before_by_id, after_by_id, "target mountinfo changed during the descriptor probe")
-                self.assertFalse(
-                    any(entry[1] == target_mountpoint for entry in collector_entries),
-                    "collector namespace unexpectedly contains the child-only bind mountpoint",
+                collector_mountpoints = {entry[1] for entry in collector_entries}
+                self.assertNotIn(
+                    expected_mountpoints[outer_mount_id], collector_mountpoints,
+                    "collector namespace unexpectedly contains the child-only outer bind mount",
+                )
+                self.assertNotIn(
+                    expected_mountpoints[nested_mount_id], collector_mountpoints,
+                    "collector namespace unexpectedly contains the child-only nested bind mount",
                 )
                 self.assertTrue(handle.revalidate())
+                root_entry = next(
+                    entry for entry in target_entries_before if entry[0] == root_mount_id
+                )
                 print(
                     "MOUNT_NS_PROVENANCE "
                     f"kernel={platform.release()} arch={platform.machine()} "
                     f"collector_ns={(collector_ns.st_dev, collector_ns.st_ino)} "
                     f"target_ns={handle.mount_namespace_identity} "
-                    f"root_mnt_id={root_mount_id} bind_mnt_id={ordinary_mount_id} "
-                    f"root_optional_fields={root_matches[0][2]}"
+                    f"root_mnt_id={root_mount_id} outer_bind_mnt_id={outer_mount_id} "
+                    f"nested_bind_mnt_id={nested_mount_id} "
+                    f"root_optional_fields={root_entry[2]}"
                 )
             finally:
                 for descriptor in reversed(opened):
