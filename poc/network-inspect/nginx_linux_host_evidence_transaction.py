@@ -36,6 +36,10 @@ from nginx_linux_engine_mount_binding import (
     EngineMountBindingResult,
     bind_engine_mount_to_expected_paths,
 )
+from nginx_repeated_identity_gate import (
+    RepeatedIdentityGateResult,
+    compare_repeated_host_container_samples,
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,9 @@ class HostEvidenceTransactionResult:
     engine_result: Any | None
     mount_binding: EngineMountBindingResult | None
     diagnostics: tuple[str, ...]
+    host_samples: tuple[Any, ...] = ()
+    container_samples: tuple[Any, ...] = ()
+    repeated_identity_gate: RepeatedIdentityGateResult | None = None
 
 
 def collect_local_host_evidence_transaction(
@@ -81,9 +88,10 @@ def collect_local_host_evidence_transaction(
     opened: EngineSessionOpenResult | None = None
     session = None
     engine_result = None
-    container_result: EngineFilesystemCollectionResult | None = None
+    container_samples: list[Any] = []
+    host_samples: list[Any] = []
     binding: EngineMountBindingResult | None = None
-    host_result: FilesystemCollectionResult | None = None
+    repeated_gate: RepeatedIdentityGateResult | None = None
 
     try:
         opened = session_opener(socket_path, container_id, **(session_kwargs or {}))
@@ -103,43 +111,58 @@ def collect_local_host_evidence_transaction(
             engine_result = opened.engine_result
 
     if session is not None and not diagnostics:
-        container_result = collect_container_path_on_open_engine_session(
-            session=session,
-            path=expected_runtime_path,
-            expected_uid=expected_uid,
-            expected_gid=expected_gid,
-            reject_group_world_writable=reject_group_world_writable,
-        )
-        if not container_result.valid or container_result.inspection is None:
-            diagnostics.extend(
-                f"container filesystem: {item}" for item in container_result.diagnostics
-            )
-            if not container_result.diagnostics:
-                diagnostics.append("container filesystem collection did not produce valid evidence")
-
-    if session is not None and not diagnostics and container_result is not None:
-        binding = bind_engine_mount_to_expected_paths(
-            container_result.engine_result,
-            expected_container_id=container_id,
-            expected_host_path=expected_host_path,
-            expected_runtime_path=expected_runtime_path,
-        )
-        if not binding.valid or binding.binding is None:
-            diagnostics.extend(f"Engine mount binding: {item}" for item in binding.diagnostics)
-            if not binding.diagnostics:
-                diagnostics.append("Engine mount binding did not produce a valid mapping")
-
-    if session is not None and not diagnostics and binding is not None and binding.binding is not None:
-        try:
-            host_result = host_collector(
-                binding.binding.mapping.host_path,
+        # Keep the exact same verified Engine session open across both
+        # independent container observations and both host observations.
+        for sample_index in range(2):
+            container_result = collect_container_path_on_open_engine_session(
+                session=session,
+                path=expected_runtime_path,
                 expected_uid=expected_uid,
                 expected_gid=expected_gid,
                 reject_group_world_writable=reject_group_world_writable,
             )
-        except Exception as exc:
-            diagnostics.append(f"host filesystem collector failed closed ({type(exc).__name__})")
-        else:
+            if not container_result.valid or container_result.inspection is None:
+                diagnostics.extend(
+                    f"container filesystem sample {sample_index + 1}: {item}"
+                    for item in container_result.diagnostics
+                )
+                if not container_result.diagnostics:
+                    diagnostics.append(f"container filesystem sample {sample_index + 1} did not produce valid evidence")
+                break
+            if container_result.container_id != container_id:
+                diagnostics.append("container filesystem sample returned a different container ID")
+                break
+            if container_result.engine_result != engine_result:
+                diagnostics.append("Engine/container provenance changed between container samples")
+                break
+            container_samples.append(container_result.inspection)
+
+            if sample_index == 0:
+                binding = bind_engine_mount_to_expected_paths(
+                    container_result.engine_result,
+                    expected_container_id=container_id,
+                    expected_host_path=expected_host_path,
+                    expected_runtime_path=expected_runtime_path,
+                )
+                if not binding.valid or binding.binding is None:
+                    diagnostics.extend(f"Engine mount binding: {item}" for item in binding.diagnostics)
+                    if not binding.diagnostics:
+                        diagnostics.append("Engine mount binding did not produce a valid mapping")
+                    break
+
+            if binding is None or binding.binding is None:
+                diagnostics.append("Engine mount binding is unavailable for host sampling")
+                break
+            try:
+                host_result = host_collector(
+                    binding.binding.mapping.host_path,
+                    expected_uid=expected_uid,
+                    expected_gid=expected_gid,
+                    reject_group_world_writable=reject_group_world_writable,
+                )
+            except Exception as exc:
+                diagnostics.append(f"host filesystem sample {sample_index + 1} collector failed closed ({type(exc).__name__})")
+                break
             if (
                 not isinstance(host_result, FilesystemCollectionResult)
                 or not host_result.valid
@@ -147,12 +170,30 @@ def collect_local_host_evidence_transaction(
             ):
                 if isinstance(host_result, FilesystemCollectionResult):
                     diagnostics.extend(
-                        f"host filesystem: {item}" for item in host_result.diagnostics
+                        f"host filesystem sample {sample_index + 1}: {item}"
+                        for item in host_result.diagnostics
                     )
                 else:
-                    diagnostics.append("host filesystem collector returned an invalid result type")
-            elif host_result.inspection.path != binding.binding.mapping.host_path:
-                diagnostics.append("host filesystem inspection path does not match the Engine-derived host path")
+                    diagnostics.append(f"host filesystem sample {sample_index + 1} collector returned an invalid result type")
+                break
+            if host_result.inspection.path != binding.binding.mapping.host_path:
+                diagnostics.append(f"host filesystem sample {sample_index + 1} path does not match the Engine-derived host path")
+                break
+            host_samples.append(host_result.inspection)
+
+        if (
+            not diagnostics and binding is not None and binding.binding is not None
+            and len(container_samples) == 2 and len(host_samples) == 2
+        ):
+            repeated_gate = compare_repeated_host_container_samples(
+                binding_result=binding,
+                host_samples=tuple(host_samples),
+                container_samples=tuple(container_samples),
+            )
+            if repeated_gate.status != "MATCHED":
+                diagnostics.extend(f"repeated identity gate: {item}" for item in repeated_gate.diagnostics)
+                if not repeated_gate.diagnostics:
+                    diagnostics.append(f"repeated identity gate returned {repeated_gate.status}")
 
     close_diagnostics: tuple[str, ...] = ()
     if session is not None:
@@ -163,9 +204,14 @@ def collect_local_host_evidence_transaction(
             diagnostics.append(f"Engine session close failed ({type(exc).__name__})")
 
     finished_ns = time.monotonic_ns()
-    if diagnostics or container_result is None or binding is None or binding.binding is None or host_result is None:
+    if (
+        diagnostics or binding is None or binding.binding is None
+        or len(container_samples) != 2 or len(host_samples) != 2
+        or repeated_gate is None or repeated_gate.status != "MATCHED"
+    ):
         return HostEvidenceTransactionResult(
-            False, None, None, None, engine_result, binding, tuple(diagnostics)
+            False, None, None, None, engine_result, binding, tuple(diagnostics),
+            tuple(host_samples), tuple(container_samples), repeated_gate,
         )
 
     collection_id = str(uuid.uuid4())
@@ -197,8 +243,8 @@ def collect_local_host_evidence_transaction(
         ),
         host_include_path=binding.binding.mapping.host_path,
         runtime_include_path=binding.binding.mapping.runtime_path,
-        host_filesystem_inspection=host_result.inspection,
-        container_filesystem_inspection=container_result.inspection,
+        host_filesystem_inspection=host_samples[0],
+        container_filesystem_inspection=container_samples[0],
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )
@@ -207,5 +253,6 @@ def collect_local_host_evidence_transaction(
         diagnostics.extend(f"evidence envelope: {item}" for item in validation.diagnostics)
     return HostEvidenceTransactionResult(
         validation.valid, request, envelope, validation, engine_result,
-        binding, tuple(diagnostics),
+        binding, tuple(diagnostics), tuple(host_samples), tuple(container_samples),
+        repeated_gate,
     )

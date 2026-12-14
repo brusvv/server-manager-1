@@ -22,17 +22,17 @@ def _stat(mode, inode):
                             f"{mode:x} 0 0 8 {inode}\n".encode(), b"", ())
 
 
-def _container_walk():
+def _container_walk(inode_base=0):
     return [
-        _stat(0o040755, 1),
-        _stat(0o040755, 2),
-        _stat(0o040755, 3),
-        _stat(0o040755, 4),
-        _stat(0o100644, 5),
+        _stat(0o040755, inode_base + 1),
+        _stat(0o040755, inode_base + 2),
+        _stat(0o040755, inode_base + 3),
+        _stat(0o040755, inode_base + 4),
+        _stat(0o100644, inode_base + 5),
     ]
 
 
-def _inspection(path):
+def _inspection(path, inode_base=0):
     parts = path.strip("/").split("/")
     chain = ("/",) + tuple("/" + "/".join(parts[:i]) for i in range(1, len(parts) + 1))
     observations = []
@@ -42,7 +42,7 @@ def _inspection(path):
             "path": component,
             "kind": "directory" if directory else "regular",
             "mode": 0o755 if directory else 0o644,
-            "uid": 0, "gid": 0, "device": 8, "inode": index + 1,
+            "uid": 0, "gid": 0, "device": 8, "inode": inode_base + index + 1,
             "is_symlink": False,
         })
     return inspect_path_evidence(path, observations)
@@ -57,7 +57,7 @@ class FakeSession:
             "engine-123", "1.47", "28.0.1", CONTAINER_ID,
             (EngineMount("bind", "/opt/nginx", "/etc/nginx", False),), (),
         )
-        self.path_results = list(path_results if path_results is not None else _container_walk() + _container_walk())
+        self.path_results = list(path_results if path_results is not None else _container_walk() + _container_walk() + _container_walk() + _container_walk())
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
@@ -76,7 +76,7 @@ class FakeSession:
         return self.close_diagnostics
 
 
-def _run(*, session=None, open_valid=True, host_result=None, host_exception=False,
+def _run(*, session=None, open_valid=True, host_result=None, host_results=None, host_exception=False,
          expected_host_path=HOST_PATH, expected_host_id="local-host",
          container_id=CONTAINER_ID):
     session = session or FakeSession()
@@ -93,6 +93,8 @@ def _run(*, session=None, open_valid=True, host_result=None, host_exception=Fals
         host_calls.append(path)
         if host_exception:
             raise OSError("host path unavailable")
+        if host_results is not None:
+            return host_results[len(host_calls) - 1]
         return host_result if host_result is not None else FilesystemCollectionResult(
             True, _inspection(path), ()
         )
@@ -119,9 +121,12 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertEqual(result.envelope.host_include_path, HOST_PATH)
         self.assertEqual(result.envelope.runtime_include_path, RUNTIME_PATH)
         self.assertEqual(result.envelope.engine_id, "engine-123")
-        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
+        self.assertEqual(len(result.host_samples), 2)
+        self.assertEqual(len(result.container_samples), 2)
+        self.assertEqual(result.repeated_identity_gate.status, "MATCHED")
         self.assertEqual(opener_calls, [("/var/run/docker.sock", CONTAINER_ID)])
-        self.assertEqual(len(session.stat_paths), 10)
+        self.assertEqual(len(session.stat_paths), 20)
         self.assertTrue(session.closed)
         self.assertGreaterEqual(
             result.envelope.collection_finished_monotonic_ns,
@@ -175,7 +180,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         session = FakeSession(close_diagnostics=("Engine peer process identity changed",))
         result, session, _, host_calls = _run(session=session)
         self.assertFalse(result.valid)
-        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
         self.assertIsNone(result.envelope)
         self.assertTrue(any("identity changed" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
@@ -209,6 +214,28 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertTrue(any("close failed" in item for item in result.diagnostics))
 
+
+    def test_blocks_host_identity_drift_between_samples(self):
+        results = [
+            FilesystemCollectionResult(True, _inspection(HOST_PATH), ()),
+            FilesystemCollectionResult(True, _inspection(HOST_PATH, 100), ()),
+        ]
+        result, session, _, host_calls = _run(host_results=results)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
+        self.assertEqual(result.repeated_identity_gate.status, "MISMATCHED")
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_blocks_container_identity_drift_between_samples(self):
+        walks = _container_walk() + _container_walk() + _container_walk(100) + _container_walk(100)
+        session = FakeSession(path_results=walks)
+        result, session, _, host_calls = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
+        self.assertEqual(result.repeated_identity_gate.status, "MISMATCHED")
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
 
 if __name__ == "__main__":
     unittest.main()
