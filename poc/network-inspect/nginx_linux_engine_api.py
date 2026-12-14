@@ -112,12 +112,12 @@ def _read_response(connection: http.client.HTTPConnection, path: str,
     response = connection.getresponse()
     if response.status != 200:
         raise ValueError(f"Engine API {path} returned HTTP {response.status}")
-    if response.will_close:
-        raise ValueError(f"Engine API {path} did not keep the verified socket alive")
     length = response.getheader("Content-Length")
     transfer_encoding = response.getheader("Transfer-Encoding", "")
     if length is None and transfer_encoding.lower() != "chunked":
         raise ValueError(f"Engine API {path} response has no bounded HTTP body framing")
+    if response.will_close:
+        raise ValueError(f"Engine API {path} did not keep the verified socket alive")
     if length is not None:
         try:
             parsed_length = int(length)
