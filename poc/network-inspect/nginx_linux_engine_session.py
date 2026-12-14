@@ -256,6 +256,8 @@ class VerifiedEngineSession:
                 errors.append("Engine peer process identity changed during session")
         except Exception as exc:
             errors.append(f"cannot revalidate Engine peer ({type(exc).__name__})")
+        if self.connection.sock is not self.raw_socket:
+            errors.append("HTTP connection no longer references the verified Unix socket")
         try:
             after = _socket_metadata(self.lstat_fn, self.socket_path)
             if after != self.socket_metadata:
