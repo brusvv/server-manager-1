@@ -60,10 +60,9 @@ def _open_namespace_fd(proc_fd: int, *, os_api: Any) -> tuple[int, tuple[int, in
     )
     try:
         metadata = os_api.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode) and not stat.S_ISLNK(metadata.st_mode):
-            # nsfs descriptors are commonly reported as regular files.
-            if not stat.S_ISREG(metadata.st_mode):
-                raise ProcessRootError("mount namespace FD has an unexpected file type")
+        # Linux nsfs descriptors are reported as regular files by fstat().
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ProcessRootError("mount namespace FD has an unexpected file type")
         identity = (metadata.st_dev, metadata.st_ino)
         if identity[0] < 0 or identity[1] <= 0:
             raise ProcessRootError("mount namespace identity is invalid")
@@ -138,7 +137,7 @@ class ProcessRootHandle:
                 self.os_api.close(root_fd)
             if not self.pidfd_alive_fn(self.pidfd):
                 raise ProcessRootError("target process exited during identity revalidation")
-            if _read_start_time(self.proc_fd, os_api=self.os_api) != self.start_time_ticks:
+            if _read_start_time(self.proc_fd, expected_pid=self.pid, os_api=self.os_api) != self.start_time_ticks:
                 raise ProcessRootError("target process identity changed during revalidation")
             return True
         except ProcessRootError:
@@ -209,7 +208,7 @@ def open_process_root_handle(
         start_before = _read_start_time(proc_fd, expected_pid=pid, os_api=os_api)
         namespace_fd, namespace_identity = _open_namespace_fd(proc_fd, os_api=os_api)
         root_fd, root_identity = _open_root_fd(proc_fd, os_api=os_api)
-        start_after = _read_start_time(proc_fd, os_api=os_api)
+        start_after = _read_start_time(proc_fd, expected_pid=pid, os_api=os_api)
         if start_before != start_after:
             raise ProcessRootError("target process changed while opening its root and namespace")
         if not pidfd_alive_fn(pidfd):
