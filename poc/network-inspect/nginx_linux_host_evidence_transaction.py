@@ -55,6 +55,8 @@ import re
 def _parse_container_mountinfo_snapshot(payload: bytes) -> HostMountInfoSnapshot:
     if not isinstance(payload, bytes):
         raise ValueError("snapshot must be bytes")
+    if len(payload) > 256 * 1024 + 256:
+        raise ValueError("snapshot exceeds the configured size limit")
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError as exc:

@@ -12,6 +12,7 @@ from nginx_linux_mountinfo_collector import (
     HOST_MOUNTINFO_PATH,
     MAX_MOUNTINFO_BYTES,
     read_host_mountinfo,
+    read_host_mountinfo_snapshot,
 )
 
 
@@ -44,6 +45,33 @@ class FakeOS:
 
 
 class TestHostMountinfoCollector(unittest.TestCase):
+    def test_snapshot_binds_mountinfo_to_stable_namespace_identity(self):
+        class SnapshotOS(FakeOS):
+            def __init__(self):
+                super().__init__(b"unused")
+                self.identities = [SimpleNamespace(st_dev=8, st_ino=4026531840)] * 2
+            def stat(self, path):
+                self.asserted_path = path
+                return self.identities.pop(0)
+        api = SnapshotOS()
+        payload = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\\n"
+        with unittest.mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value=payload):
+            snapshot = read_host_mountinfo_snapshot(os_api=api)
+        self.assertEqual((snapshot.namespace_device, snapshot.namespace_inode), (8, 4026531840))
+        self.assertEqual(snapshot.mountinfo_text, payload)
+        self.assertEqual(api.asserted_path, "/proc/self/ns/mnt")
+
+    def test_snapshot_rejects_namespace_identity_drift(self):
+        class SnapshotOS(FakeOS):
+            def __init__(self):
+                super().__init__(b"unused")
+                self.identities = [SimpleNamespace(st_dev=8, st_ino=4026531840), SimpleNamespace(st_dev=8, st_ino=4026531841)]
+            def stat(self, path):
+                return self.identities.pop(0)
+        with unittest.mock.patch("nginx_linux_mountinfo_collector.read_host_mountinfo", return_value="1 0 8:1 / / rw - ext4 /dev/sda1 rw"):
+            with self.assertRaisesRegex(OSError, "namespace changed"):
+                read_host_mountinfo_snapshot(os_api=SnapshotOS())
+
     def test_reads_fixed_proc_path_and_closes_descriptor(self):
         payload = b"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
         api = FakeOS(payload)
