@@ -257,6 +257,14 @@ class TestVerifiedEngineSession(unittest.TestCase):
         self.assertIsNone(fake_socket.connected_path)
 
 
+    def test_reads_mount_namespace_identity_with_fixed_read_only_command(self):
+        opened, _, connection = _run(extra_responses=_exec_responses(stdout=b"8 4026531840\\n"))
+        self.assertTrue(opened.valid, opened.diagnostics)
+        result = opened.session.run_mount_namespace_identity()
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(json.loads(connection.requests[3][2])["Cmd"], ["stat", "-Lc", "%d %i", "/proc/self/ns/mnt"])
+        opened.session.close()
+
     def test_reads_mountinfo_with_fixed_read_only_command(self):
         mountinfo = b"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
         opened, _, connection = _run(extra_responses=_exec_responses(stdout=mountinfo))
