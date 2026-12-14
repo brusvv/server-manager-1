@@ -118,10 +118,15 @@ class TestContainerMountInfoBinding(unittest.TestCase):
         self.collection = SimpleNamespace(
             valid=True,
             container_id="a" * 64,
-            inspection=SimpleNamespace(components=(
-                SimpleNamespace(path="/"),
-                SimpleNamespace(path="/etc/nginx"),
-            )),
+            path="/etc/nginx",
+            inspection=SimpleNamespace(
+                valid=True,
+                path="/etc/nginx",
+                components=(
+                    SimpleNamespace(path="/"),
+                    SimpleNamespace(path="/etc/nginx"),
+                ),
+            ),
             mount_ids=(1, 42),
             unique_mount_ids=(1001, 1042),
             mount_boundaries=(),
