@@ -71,6 +71,10 @@ class FakeHTTPConnection:
         import http.client
         return http.client.HTTPResponse(self.sock)
 
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+
 
 def _snapshot(pid=4321, uid=0, gid=0, executable="/usr/bin/dockerd",
               comm="dockerd", argv0="/usr/bin/dockerd", start=123456):
