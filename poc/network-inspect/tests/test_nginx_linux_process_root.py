@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Tests for the pinned Linux process-root handle."""
+from __future__ import annotations
+
+import os
+import unittest
+
+import _loader  # noqa: F401
+from nginx_linux_process_root import ProcessRootError, open_process_root_handle
+
+
+class TestProcessRootHandle(unittest.TestCase):
+    @unittest.skipUnless(
+        hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
+        "Linux pidfd/procfs support is required",
+    )
+    def test_opens_and_revalidates_current_process_root(self):
+        handle = open_process_root_handle(os.getpid())
+        try:
+            self.assertEqual(handle.pid, os.getpid())
+            self.assertGreater(handle.start_time_ticks, 0)
+            self.assertGreater(handle.mount_namespace_identity[1], 0)
+            self.assertGreater(handle.root_identity[1], 0)
+            self.assertTrue(os.path.isdir(f"/proc/self/fd/{handle.root_fd}"))
+            self.assertTrue(handle.revalidate())
+        finally:
+            handle.close()
+        self.assertTrue(handle.closed)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support is required")
+    def test_rejects_non_positive_and_boolean_pid(self):
+        for value in (0, -1, True, "123"):
+            with self.subTest(value=value), self.assertRaises(ProcessRootError):
+                open_process_root_handle(value)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support is required")
+    def test_rejects_process_that_exits_during_acquisition(self):
+        checks = iter((True, False))
+        with self.assertRaisesRegex(ProcessRootError, "exited while opening its procfs directory"):
+            open_process_root_handle(
+                os.getpid(), pidfd_alive_fn=lambda _fd: next(checks)
+            )
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support is required")
+    def test_rejects_process_that_exits_during_revalidation(self):
+        checks = iter((True, True, True, True, False))
+        with self.assertRaisesRegex(ProcessRootError, "exited during identity revalidation"):
+            open_process_root_handle(
+                os.getpid(), pidfd_alive_fn=lambda _fd: next(checks)
+            )
+
+    def test_rejects_missing_pidfd_without_numeric_pid_fallback(self):
+        class NoPidfdOS:
+            O_RDONLY = os.O_RDONLY
+            O_DIRECTORY = os.O_DIRECTORY
+            O_CLOEXEC = os.O_CLOEXEC
+            O_NOFOLLOW = os.O_NOFOLLOW
+            O_PATH = getattr(os, "O_PATH", 0)
+
+        with self.assertRaisesRegex(ProcessRootError, "pidfd_open is unavailable"):
+            open_process_root_handle(123, os_api=NoPidfdOS())
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support is required")
+    def test_rejects_unavailable_proc_root(self):
+        with self.assertRaises(ProcessRootError):
+            open_process_root_handle(os.getpid(), proc_root="/path/that/does/not/exist")
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support is required")
+    def test_close_is_idempotent_and_revalidation_after_close_fails(self):
+        handle = open_process_root_handle(os.getpid())
+        handle.close()
+        handle.close()
+        with self.assertRaisesRegex(ProcessRootError, "already closed"):
+            handle.revalidate()
+
+
+if __name__ == "__main__":
+    unittest.main()
