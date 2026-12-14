@@ -21,6 +21,7 @@ from nginx_linux_engine_api import (
     _read_response,
     _snapshot_identity,
     _socket_metadata,
+    _validate_mounts,
 )
 from nginx_linux_engine_peer import ProcessSnapshot, read_process_snapshot
 
@@ -184,7 +185,7 @@ class VerifiedEngineSession:
                 "POST",
                 f"/v{self.engine_result.api_version}/exec/{exec_id}/start",
                 body=json.dumps({"Detach": False, "Tty": False}).encode("utf-8"),
-                max_bytes=_MAX_STAT_OUTPUT_BYTES + 8,
+                max_bytes=_MAX_STAT_OUTPUT_BYTES + 1024,
             )
             stdout, stderr = _decode_multiplexed_stream(stream)
 
@@ -348,7 +349,6 @@ def open_verified_engine_session(
         )
         if not isinstance(container_data, dict) or container_data.get("Id") != container_id:
             raise ValueError("Engine returned a different or malformed container ID")
-        from nginx_linux_engine_api import _validate_mounts
         mounts = _validate_mounts(container_data.get("Mounts"))
         engine_result = EngineAPIResult(
             True, path, peer_identity, engine_id, api_version, engine_version,
