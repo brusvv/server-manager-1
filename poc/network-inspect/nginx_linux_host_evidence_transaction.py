@@ -29,6 +29,7 @@ from nginx_linux_engine_filesystem import (
     collect_container_path_on_open_engine_session,
 )
 from nginx_linux_engine_session import (
+    EngineExecResult,
     EngineSessionOpenResult,
     open_verified_engine_session,
 )
@@ -40,6 +41,12 @@ from nginx_repeated_identity_gate import (
     RepeatedIdentityGateResult,
     compare_repeated_host_container_samples,
 )
+from nginx_linux_filesystem_profile import FilesystemProfile, inspect_filesystem_profile
+from nginx_repeated_filesystem_profile_gate import (
+    FilesystemProfileGateResult,
+    compare_repeated_filesystem_profiles,
+)
+from nginx_linux_mountinfo_collector import read_host_mountinfo
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,9 @@ class HostEvidenceTransactionResult:
     host_samples: tuple[Any, ...] = ()
     container_samples: tuple[Any, ...] = ()
     repeated_identity_gate: RepeatedIdentityGateResult | None = None
+    host_profiles: tuple[FilesystemProfile, ...] = ()
+    container_profiles: tuple[FilesystemProfile, ...] = ()
+    filesystem_profile_gate: FilesystemProfileGateResult | None = None
 
 
 def collect_local_host_evidence_transaction(
@@ -69,6 +79,7 @@ def collect_local_host_evidence_transaction(
     session_opener: Callable[..., EngineSessionOpenResult] = open_verified_engine_session,
     session_kwargs: dict[str, Any] | None = None,
     host_collector: Callable[..., FilesystemCollectionResult] = collect_path_evidence,
+    host_mountinfo_reader: Callable[[], str] = read_host_mountinfo,
 ) -> HostEvidenceTransactionResult:
     """Collect container and host metadata while one verified Engine session stays open.
 
@@ -90,8 +101,11 @@ def collect_local_host_evidence_transaction(
     engine_result = None
     container_samples: list[Any] = []
     host_samples: list[Any] = []
+    host_profiles: list[FilesystemProfile] = []
+    container_profiles: list[FilesystemProfile] = []
     binding: EngineMountBindingResult | None = None
     repeated_gate: RepeatedIdentityGateResult | None = None
+    profile_gate: FilesystemProfileGateResult | None = None
 
     try:
         opened = session_opener(socket_path, container_id, **(session_kwargs or {}))
@@ -137,6 +151,35 @@ def collect_local_host_evidence_transaction(
                 break
             container_samples.append(container_result.inspection)
 
+            try:
+                mountinfo_result = session.run_mountinfo()
+            except Exception as exc:
+                diagnostics.append(
+                    f"container mountinfo sample {sample_index + 1} failed closed ({type(exc).__name__})"
+                )
+                break
+            if (
+                not isinstance(mountinfo_result, EngineExecResult)
+                or not mountinfo_result.valid
+                or not isinstance(mountinfo_result.stdout, bytes)
+            ):
+                if isinstance(mountinfo_result, EngineExecResult):
+                    diagnostics.extend(
+                        f"container mountinfo sample {sample_index + 1}: {item}"
+                        for item in mountinfo_result.diagnostics
+                    )
+                else:
+                    diagnostics.append(f"container mountinfo sample {sample_index + 1} returned an invalid result")
+                break
+            try:
+                container_mountinfo = mountinfo_result.stdout.decode("utf-8")
+            except UnicodeDecodeError:
+                diagnostics.append(f"container mountinfo sample {sample_index + 1} is not valid UTF-8")
+                break
+            container_profiles.append(
+                inspect_filesystem_profile(expected_runtime_path, container_mountinfo)
+            )
+
             if sample_index == 0:
                 binding = bind_engine_mount_to_expected_paths(
                     container_result.engine_result,
@@ -181,19 +224,41 @@ def collect_local_host_evidence_transaction(
                 break
             host_samples.append(host_result.inspection)
 
+            try:
+                host_mountinfo = host_mountinfo_reader()
+            except Exception as exc:
+                diagnostics.append(
+                    f"host mountinfo sample {sample_index + 1} failed closed ({type(exc).__name__})"
+                )
+                break
+            host_profiles.append(
+                inspect_filesystem_profile(binding.binding.mapping.host_path, host_mountinfo)
+            )
+
         if (
             not diagnostics and binding is not None and binding.binding is not None
             and len(container_samples) == 2 and len(host_samples) == 2
         ):
-            repeated_gate = compare_repeated_host_container_samples(
-                binding_result=binding,
-                host_samples=tuple(host_samples),
-                container_samples=tuple(container_samples),
+            profile_gate = compare_repeated_filesystem_profiles(
+                host_profiles=tuple(host_profiles),
+                container_profiles=tuple(container_profiles),
+                expected_host_path=binding.binding.mapping.host_path,
+                expected_container_path=binding.binding.mapping.runtime_path,
             )
-            if repeated_gate.status != "MATCHED":
-                diagnostics.extend(f"repeated identity gate: {item}" for item in repeated_gate.diagnostics)
-                if not repeated_gate.diagnostics:
-                    diagnostics.append(f"repeated identity gate returned {repeated_gate.status}")
+            if profile_gate.status != "SUPPORTED":
+                diagnostics.extend(f"filesystem profile gate: {item}" for item in profile_gate.diagnostics)
+                if not profile_gate.diagnostics:
+                    diagnostics.append(f"filesystem profile gate returned {profile_gate.status}")
+            if not diagnostics:
+                repeated_gate = compare_repeated_host_container_samples(
+                    binding_result=binding,
+                    host_samples=tuple(host_samples),
+                    container_samples=tuple(container_samples),
+                )
+                if repeated_gate.status != "MATCHED":
+                    diagnostics.extend(f"repeated identity gate: {item}" for item in repeated_gate.diagnostics)
+                    if not repeated_gate.diagnostics:
+                        diagnostics.append(f"repeated identity gate returned {repeated_gate.status}")
 
     close_diagnostics: tuple[str, ...] = ()
     if session is not None:
@@ -208,10 +273,13 @@ def collect_local_host_evidence_transaction(
         diagnostics or binding is None or binding.binding is None
         or len(container_samples) != 2 or len(host_samples) != 2
         or repeated_gate is None or repeated_gate.status != "MATCHED"
+        or profile_gate is None or profile_gate.status != "SUPPORTED"
+        or len(host_profiles) != 2 or len(container_profiles) != 2
     ):
         return HostEvidenceTransactionResult(
             False, None, None, None, engine_result, binding, tuple(diagnostics),
             tuple(host_samples), tuple(container_samples), repeated_gate,
+            tuple(host_profiles), tuple(container_profiles), profile_gate,
         )
 
     collection_id = str(uuid.uuid4())
@@ -254,5 +322,5 @@ def collect_local_host_evidence_transaction(
     return HostEvidenceTransactionResult(
         validation.valid, request, envelope, validation, engine_result,
         binding, tuple(diagnostics), tuple(host_samples), tuple(container_samples),
-        repeated_gate,
+        repeated_gate, tuple(host_profiles), tuple(container_profiles), profile_gate,
     )

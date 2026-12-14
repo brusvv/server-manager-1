@@ -61,6 +61,7 @@ class FakeSession:
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
+        self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n", "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"]
 
     def run_stat_version(self):
         return EngineExecResult(True, 0, b"stat (GNU coreutils) 9.4\n", b"", ())
@@ -71,17 +72,26 @@ class FakeSession:
             return EngineExecResult(False, 1, b"", b"", ("fixture exhausted",))
         return self.path_results.pop(0)
 
+    def run_mountinfo(self):
+        if not self.mountinfo_results:
+            return EngineExecResult(False, 1, b"", b"", ("mountinfo fixture exhausted",))
+        return EngineExecResult(True, 0, self.mountinfo_results.pop(0).encode("utf-8"), b"", ())
+
     def close(self):
         self.closed = True
         return self.close_diagnostics
 
 
 def _run(*, session=None, open_valid=True, host_result=None, host_results=None, host_exception=False,
+         host_mountinfos=None, container_mountinfos=None,
          expected_host_path=HOST_PATH, expected_host_id="local-host",
          container_id=CONTAINER_ID):
     session = session or FakeSession()
+    if container_mountinfos is not None:
+        session.mountinfo_results = list(container_mountinfos)
     opener_calls = []
     host_calls = []
+    host_mountinfo_calls = []
     def opener(socket_path, requested_container_id, **kwargs):
         opener_calls.append((socket_path, requested_container_id))
         return EngineSessionOpenResult(
@@ -98,6 +108,10 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         return host_result if host_result is not None else FilesystemCollectionResult(
             True, _inspection(path), ()
         )
+    def host_mountinfo_reader():
+        payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else host_mountinfos[len(host_mountinfo_calls)]
+        host_mountinfo_calls.append(payload)
+        return payload
     result = collect_local_host_evidence_transaction(
         socket_path="/var/run/docker.sock",
         container_id=container_id,
@@ -106,6 +120,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         expected_runtime_path=RUNTIME_PATH,
         session_opener=opener,
         host_collector=host_collector,
+        host_mountinfo_reader=host_mountinfo_reader,
     )
     return result, session, opener_calls, host_calls
 
@@ -125,6 +140,9 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertEqual(len(result.host_samples), 2)
         self.assertEqual(len(result.container_samples), 2)
         self.assertEqual(result.repeated_identity_gate.status, "MATCHED")
+        self.assertEqual(result.filesystem_profile_gate.status, "SUPPORTED")
+        self.assertEqual(len(result.host_profiles), 2)
+        self.assertEqual(len(result.container_profiles), 2)
         self.assertEqual(opener_calls, [("/var/run/docker.sock", CONTAINER_ID)])
         self.assertEqual(len(session.stat_paths), 20)
         self.assertTrue(session.closed)
@@ -235,6 +253,56 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
         self.assertEqual(result.repeated_identity_gate.status, "MISMATCHED")
         self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_overlay_container_profile_blocks_envelope(self):
+        overlay = "1 0 0:42 / / rw - overlay overlay rw\\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"
+        result, session, _, _ = _run(container_mountinfos=[overlay, overlay])
+        self.assertFalse(result.valid)
+        self.assertEqual(result.filesystem_profile_gate.status, "INDETERMINATE")
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_host_mountinfo_device_drift_blocks_envelope(self):
+        first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n36 1 8:2 / /opt/nginx rw - ext4 /dev/vdb1 rw"
+        result, session, _, _ = _run(host_mountinfos=[first, second])
+        self.assertFalse(result.valid)
+        self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_container_mountinfo_drift_blocks_envelope(self):
+        first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw"
+        result, session, _, _ = _run(container_mountinfos=[first, second])
+        self.assertFalse(result.valid)
+        self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_host_mountinfo_reader_failure_blocks_envelope(self):
+        session = FakeSession()
+        def broken_reader():
+            raise OSError("mount namespace unavailable")
+        result = collect_local_host_evidence_transaction(
+            socket_path="/var/run/docker.sock", container_id=CONTAINER_ID,
+            expected_host_id="local-host", expected_host_path=HOST_PATH,
+            expected_runtime_path=RUNTIME_PATH,
+            session_opener=lambda *args, **kwargs: EngineSessionOpenResult(True, session, session.engine_result, ()),
+            host_mountinfo_reader=broken_reader,
+        )
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(session.closed)
+
+    def test_container_mountinfo_exec_failure_blocks_envelope(self):
+        session = FakeSession()
+        session.mountinfo_results = []
+        result, session, _, _ = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("container mountinfo sample 1" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
 
 if __name__ == "__main__":
