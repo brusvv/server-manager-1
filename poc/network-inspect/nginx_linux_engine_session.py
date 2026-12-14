@@ -230,7 +230,6 @@ class VerifiedEngineSession:
         if (
             not isinstance(path, str)
             or not path.startswith("/")
-            or path == "/"
             or os.path.normpath(path) != path
             or "\\" in path
             or any(part in ("", ".", "..") for part in path.split("/")[1:])
