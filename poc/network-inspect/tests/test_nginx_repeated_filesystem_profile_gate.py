@@ -38,36 +38,36 @@ class TestRepeatedFilesystemProfileGate(unittest.TestCase):
     def test_matching_xfs_profiles_pass(self):
         host = profile(HOST, "36 25 253:0 / /opt/nginx rw - xfs /dev/mapper/data rw")
         container = profile(CONTAINER, "41 1 253:0 / /etc/nginx rw - xfs /dev/mapper/data rw")
-        self.assertEqual(self.run_gate((host, host), (container, container)).status, SUPPORTED)
+        self.assertEqual(self._run_gate((host, host), (container, container)).status, SUPPORTED)
 
     def test_overlay_is_indeterminate(self):
         overlay = profile(CONTAINER, "41 1 0:42 / /etc/nginx rw - overlay overlay rw")
-        result = self.run_gate(container=(overlay, overlay))
+        result = self._run_gate(container=(overlay, overlay))
         self.assertEqual(result.status, INDETERMINATE)
 
     def test_known_unsupported_filesystem_blocks(self):
         nfs = profile(CONTAINER, "41 1 0:55 / /etc/nginx rw - nfs4 server:/export rw")
-        self.assertEqual(self.run_gate(container=(nfs, nfs)).status, UNSUPPORTED)
+        self.assertEqual(self._run_gate(container=(nfs, nfs)).status, UNSUPPORTED)
 
     def test_unknown_filesystem_is_indeterminate(self):
         unknown = profile(CONTAINER, "41 1 0:55 / /etc/nginx rw - strangefs source rw")
-        self.assertEqual(self.run_gate(container=(unknown, unknown)).status, INDETERMINATE)
+        self.assertEqual(self._run_gate(container=(unknown, unknown)).status, INDETERMINATE)
 
     def test_cross_device_mismatch_blocks(self):
         other = profile(CONTAINER, "41 1 8:2 / /etc/nginx rw - ext4 /dev/vdb1 rw")
-        self.assertEqual(self.run_gate(container=(other, other)).status, INDETERMINATE)
+        self.assertEqual(self._run_gate(container=(other, other)).status, INDETERMINATE)
 
     def test_host_mountinfo_drift_blocks(self):
         second = profile(HOST, "37 25 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw")
-        self.assertEqual(self.run_gate(host=(profile(HOST, HOST_MOUNT), second)).status, PROFILE_MISMATCHED)
+        self.assertEqual(self._run_gate(host=(profile(HOST, HOST_MOUNT), second)).status, PROFILE_MISMATCHED)
 
     def test_container_mountinfo_drift_blocks(self):
         second = profile(CONTAINER, "42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw")
-        self.assertEqual(self.run_gate(container=(profile(CONTAINER, CONTAINER_MOUNT), second)).status, PROFILE_MISMATCHED)
+        self.assertEqual(self._run_gate(container=(profile(CONTAINER, CONTAINER_MOUNT), second)).status, PROFILE_MISMATCHED)
 
     def test_wrong_path_blocks(self):
         wrong = profile("/etc/other.conf", CONTAINER_MOUNT)
-        self.assertEqual(self.run_gate(container=(wrong, wrong)).status, INDETERMINATE)
+        self.assertEqual(self._run_gate(container=(wrong, wrong)).status, INDETERMINATE)
 
 if __name__ == "__main__":
     unittest.main()
