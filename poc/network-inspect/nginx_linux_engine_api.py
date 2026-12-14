@@ -111,20 +111,22 @@ def _read_response(connection: http.client.HTTPConnection, path: str,
     )
     response = connection.getresponse()
     if response.status != 200:
-        response.read(min(max_bytes + 1, 4096))
         raise ValueError(f"Engine API {path} returned HTTP {response.status}")
     if response.will_close:
-        response.read(min(max_bytes + 1, 4096))
         raise ValueError(f"Engine API {path} did not keep the verified socket alive")
     length = response.getheader("Content-Length")
+    transfer_encoding = response.getheader("Transfer-Encoding", "")
+    if length is None and transfer_encoding.lower() != "chunked":
+        raise ValueError(f"Engine API {path} response has no bounded HTTP body framing")
     if length is not None:
         try:
-            if int(length) < 0 or int(length) > max_bytes:
-                raise ValueError(f"Engine API {path} response exceeds size limit")
+            parsed_length = int(length)
         except ValueError as exc:
-            if "size limit" in str(exc):
-                raise
             raise ValueError(f"Engine API {path} has invalid Content-Length") from exc
+        if parsed_length < 0:
+            raise ValueError(f"Engine API {path} has invalid Content-Length")
+        if parsed_length > max_bytes:
+            raise ValueError(f"Engine API {path} response exceeds size limit")
     body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
         raise ValueError(f"Engine API {path} response exceeds size limit")
@@ -149,9 +151,9 @@ def _validate_mounts(value: object) -> tuple[EngineMount, ...]:
         read_write = item.get("RW")
         if not isinstance(mount_type, str) or not mount_type:
             raise ValueError(f"container inspect Mounts[{index}].Type is invalid")
-        if not isinstance(source, str) or not source.startswith("/") or os.path.normpath(source) != source:
+        if not isinstance(source, str) or not source.startswith("/") or source == "/" or os.path.normpath(source) != source or "\\" in source:
             raise ValueError(f"container inspect Mounts[{index}].Source is not a normalized absolute path")
-        if not isinstance(destination, str) or not destination.startswith("/") or os.path.normpath(destination) != destination:
+        if not isinstance(destination, str) or not destination.startswith("/") or destination == "/" or os.path.normpath(destination) != destination or "\\" in destination:
             raise ValueError(f"container inspect Mounts[{index}].Destination is not a normalized absolute path")
         if not isinstance(read_write, bool):
             raise ValueError(f"container inspect Mounts[{index}].RW must be boolean")
