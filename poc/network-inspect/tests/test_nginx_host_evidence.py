@@ -28,7 +28,7 @@ def _profile(path, mountinfo):
     return inspect_filesystem_profile(path, mountinfo)
 
 
-def _filesystem(path):
+def _filesystem(path, inode_delta=0):
     parts = path.strip("/").split("/")
     paths = ("/",) + tuple("/" + "/".join(parts[:i]) for i in range(1, len(parts) + 1))
     observations = []
@@ -41,7 +41,7 @@ def _filesystem(path):
             "uid": 0,
             "gid": 0,
             "device": 2049,
-            "inode": index + 10,
+            "inode": index + 10 + inode_delta,
             "is_symlink": False,
         })
     return inspect_path_evidence(path, observations)
@@ -49,7 +49,7 @@ def _filesystem(path):
 
 def _request(**changes):
     values = {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "expected_host_id": HOST_ID,
@@ -64,7 +64,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -88,6 +88,8 @@ def _envelope(**changes):
         "runtime_include_path": RUNTIME_PATH,
         "host_filesystem_inspection": _filesystem(HOST_PATH),
         "container_filesystem_inspection": _filesystem(RUNTIME_PATH),
+        "host_filesystem_samples": (_filesystem(HOST_PATH), _filesystem(HOST_PATH)),
+        "container_filesystem_samples": (_filesystem(RUNTIME_PATH), _filesystem(RUNTIME_PATH)),
         "host_filesystem_profiles": (_profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
         "container_filesystem_profiles": (_profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
         "collection_started_monotonic_ns": 100,
@@ -241,6 +243,18 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         result = validate_host_evidence_envelope(_request(), _envelope(host_filesystem_profiles=(_envelope().host_filesystem_profiles[0], second)))
         self.assertFalse(result.valid)
         self.assertTrue(any("mount identity changed" in item for item in result.diagnostics))
+
+    def test_repeated_host_identity_drift_is_rejected(self):
+        samples = (_filesystem(HOST_PATH), _filesystem(HOST_PATH, inode_delta=100))
+        result = validate_host_evidence_envelope(_request(), _envelope(host_filesystem_samples=samples))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("different (st_dev, st_ino)" in item for item in result.diagnostics))
+
+    def test_repeated_container_identity_drift_is_rejected(self):
+        samples = (_filesystem(RUNTIME_PATH), _filesystem(RUNTIME_PATH, inode_delta=100))
+        result = validate_host_evidence_envelope(_request(), _envelope(container_filesystem_samples=samples))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("different (st_dev, st_ino)" in item for item in result.diagnostics))
 
 if __name__ == "__main__":
     unittest.main()

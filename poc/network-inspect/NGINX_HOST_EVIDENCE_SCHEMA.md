@@ -14,7 +14,7 @@
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version 2;
+- strict record types and protocol version 3;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
 - full lowercase 64-character container ID;
@@ -31,13 +31,12 @@ A valid result means only that the supplied records are structurally valid and i
 
 It does **not**:
 
-- authenticate the envelope or its sender;
 - prove that the claimed host identity is genuine;
 - prove that the socket peer is Docker Engine;
 - prove Docker Engine locality;
 - verify PID/start-time/executable observations against `/proc`;
 - prove freshness or prevent replay;
-- compare host/container device or inode values (the separate repeated identity gate does that);
+- authenticate the envelope or its sender;
 - authorize writes, backups, reloads, rollback, or configuration application.
 
 The nonce is a request/response binding field here, not an authentication mechanism. The pure validator intentionally has no clock, OS, socket, process, Docker, or filesystem access.
@@ -46,9 +45,9 @@ The nonce is a request/response binding field here, not an authentication mechan
 
 The unit tests cover valid evidence and mismatched nonce, collection ID, host ID, socket, container ID, mount type, mount-derived path, filesystem path/validity, malformed peer metadata, protocol version, and reversed collection timestamps.
 
-## Profile evidence and protocol version 2
+## Profile evidence and protocol version 3
 
-Protocol version 2 carries two resolved filesystem profiles for the host and two for the container in the envelope. The validator independently reruns the pure repeated profile gate against the envelope's exact host/runtime paths; it does not trust a caller-provided `SUPPORTED` flag. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
+Protocol version 3 carries two resolved filesystem profiles for the host and two for the container, plus two independent host and two independent container filesystem identity observations. The validator independently reruns both pure gates against the envelope's exact host/runtime paths: the repeated profile gate and the four-pair repeated identity gate. The primary inspection fields must equal sample zero; the validator does not trust a caller-provided gate status. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
 
 ## Next stages
 
