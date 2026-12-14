@@ -289,15 +289,16 @@ def _root_context(container_root: Any) -> tuple[int, tuple[int, int], str, str]:
     return root_fd, root_identity, proc_root, container_id
 
 
-def _close_descriptors(descriptors: list[int] | tuple[int, ...], *, os_api: Any = os) -> None:
-    errors: list[OSError] = []
+def _close_descriptors(
+    descriptors: list[int] | tuple[int, ...], *, os_api: Any = os
+) -> tuple[str, ...]:
+    errors: list[str] = []
     for descriptor in reversed(descriptors):
         try:
             os_api.close(descriptor)
         except OSError as exc:
-            errors.append(exc)
-    if errors:
-        raise ContainerPathTraversalError("one or more traversal descriptors failed to close")
+            errors.append(f"fd {descriptor}: {type(exc).__name__}")
+    return tuple(errors)
 
 
 def _walk_once(
@@ -360,11 +361,13 @@ def _walk_once(
             tuple(unique_mount_ids),
             tuple(descriptors),
         )
-    except Exception:
-        try:
-            _close_descriptors(descriptors, os_api=os_api)
-        except OSError:
-            pass
+    except Exception as exc:
+        cleanup_errors = _close_descriptors(descriptors, os_api=os_api)
+        if cleanup_errors:
+            raise ContainerPathTraversalError(
+                f"traversal failed ({type(exc).__name__}): {exc}; "
+                + "descriptor cleanup failed: " + "; ".join(cleanup_errors)
+            ) from exc
         raise
 
 
@@ -450,6 +453,8 @@ def collect_container_path_from_root(
     normalized_path = path if isinstance(path, str) else ""
     first_descriptors: tuple[int, ...] = ()
     second_descriptors: tuple[int, ...] = ()
+    result: ContainerFilesystemCollectionResult | None = None
+
     try:
         components = _validate_relative_path(path)
         root_fd, root_identity, proc_root, container_id = _root_context(container_root)
@@ -494,8 +499,12 @@ def collect_container_path_from_root(
                 "container path identity or mount IDs changed between descriptor-relative walks"
             )
 
-        _close_descriptors(list(second_descriptors), os_api=os_api)
+        second_cleanup_errors = _close_descriptors(second_descriptors, os_api=os_api)
         second_descriptors = ()
+        if second_cleanup_errors:
+            raise ContainerPathTraversalError(
+                "second-walk descriptor cleanup failed: " + "; ".join(second_cleanup_errors)
+            )
 
         if not _resample_open_fds(
             root_fd=root_fd,
@@ -524,7 +533,7 @@ def collect_container_path_from_root(
         boundaries = _mount_boundaries(
             first.observations, first.mount_ids, first.unique_mount_ids
         )
-        return ContainerFilesystemCollectionResult(
+        result = ContainerFilesystemCollectionResult(
             valid=inspection.valid,
             container_id=container_id,
             path=inspection_path,
@@ -535,10 +544,7 @@ def collect_container_path_from_root(
             diagnostics=inspection.diagnostics,
         )
     except Exception as exc:
-        diagnostic = (
-            f"container path traversal failed closed ({type(exc).__name__}): {exc}",
-        )
-        return ContainerFilesystemCollectionResult(
+        result = ContainerFilesystemCollectionResult(
             valid=False,
             container_id=container_id if isinstance(container_id, str) else None,
             path=normalized_path,
@@ -546,11 +552,33 @@ def collect_container_path_from_root(
             mount_ids=(),
             unique_mount_ids=(),
             mount_boundaries=(),
-            diagnostics=diagnostic,
+            diagnostics=(
+                f"container path traversal failed closed ({type(exc).__name__}): {exc}",
+            ),
         )
     finally:
-        for descriptors in (second_descriptors, first_descriptors):
-            try:
-                _close_descriptors(descriptors, os_api=os_api)
-            except OSError:
-                pass
+        cleanup_errors = (
+            _close_descriptors(second_descriptors, os_api=os_api)
+            + _close_descriptors(first_descriptors, os_api=os_api)
+        )
+        if cleanup_errors:
+            existing = result.diagnostics if result is not None else ()
+            result = ContainerFilesystemCollectionResult(
+                valid=False,
+                container_id=container_id if isinstance(container_id, str) else None,
+                path=normalized_path,
+                inspection=None,
+                mount_ids=(),
+                unique_mount_ids=(),
+                mount_boundaries=(),
+                diagnostics=tuple(existing) + (
+                    "container path descriptor cleanup failed: " + "; ".join(cleanup_errors),
+                ),
+            )
+
+    if result is None:
+        return ContainerFilesystemCollectionResult(
+            False, None, normalized_path, None, (), (), (),
+            ("container path traversal ended without a result",),
+        )
+    return result
