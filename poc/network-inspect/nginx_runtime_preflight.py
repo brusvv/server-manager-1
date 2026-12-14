@@ -5,16 +5,15 @@ All runtime observations are supplied by the caller. This module never runs
 Docker or NGINX commands and never accesses or mutates the filesystem.
 A successful result is not authorization to apply configuration.
 """
-
 from __future__ import annotations
 
 import posixpath
 from dataclasses import dataclass
 
 from nginx_config_inspector import NginxDumpInspection, inspect_nginx_dump
+from nginx_filesystem_inspector import FilesystemInspection
 from nginx_mount_mapping import BindMountMapping, resolve_bind_mount_mapping
 from nginx_stream_conflicts import StreamConflictResult, inspect_stream_conflicts
-
 
 SAFE_TO_CONSIDER = "SAFE_TO_CONSIDER"
 BLOCKED = "BLOCKED"
@@ -26,6 +25,7 @@ class RuntimePreflightResult:
     container_id: str | None
     mapping: BindMountMapping | None
     nginx_inspection: NginxDumpInspection | None
+    filesystem_inspection: FilesystemInspection | None
     conflict_inspection: StreamConflictResult | None
     diagnostics: tuple[str, ...]
 
@@ -57,14 +57,14 @@ def inspect_runtime_preflight(
     expected_runtime_include_path: str,
     expected_root_config_path: str,
     candidate_include: str,
+    container_filesystem_inspection: object,
 ) -> RuntimePreflightResult:
-    """Combine caller-supplied Docker and nginx -T evidence.
+    """Combine caller-supplied Docker, filesystem, and nginx -T evidence.
 
-    The caller must obtain a fresh inspect record and run `nginx -T` against
-    the same intended container. This pure function checks only the supplied
-    values: exact container-ID match, explicit bind path mapping, successful
-    non-empty command output, strict dump topology, the declaring source file
-    of the include directive, and candidate-vs-active stream collision checks.
+    A valid filesystem inspection must have been collected from the same
+    container and must describe the exact expected runtime include path.
+    This pure function checks its validity/path association; freshness and
+    container lifecycle are the adapter's responsibility.
 
     SAFE_TO_CONSIDER means only that these limited checks passed. It does not
     authorize writes, backups, reloads, or rollback.
@@ -72,6 +72,7 @@ def inspect_runtime_preflight(
     diagnostics: list[str] = []
     container_id: str | None = None
     conflict_inspection: StreamConflictResult | None = None
+    filesystem_inspection: FilesystemInspection | None = None
 
     if not isinstance(candidate_include, str) or not candidate_include.strip():
         diagnostics.append("candidate include: non-empty rendered stream include is required")
@@ -88,6 +89,23 @@ def inspect_runtime_preflight(
 
     if not _valid_absolute_path(expected_root_config_path):
         diagnostics.append("expected root config path must be a normalized absolute non-root path")
+
+    if not _valid_absolute_path(expected_runtime_include_path):
+        diagnostics.append("expected runtime include path must be a normalized absolute non-root path")
+
+    if not isinstance(container_filesystem_inspection, FilesystemInspection):
+        diagnostics.append("container filesystem: validated filesystem inspection is required")
+    else:
+        filesystem_inspection = container_filesystem_inspection
+        if not filesystem_inspection.valid:
+            diagnostics.extend(
+                f"container filesystem: {item}"
+                for item in filesystem_inspection.diagnostics
+            )
+        if filesystem_inspection.path != expected_runtime_include_path:
+            diagnostics.append(
+                "container filesystem: inspected path does not match expected runtime include path"
+            )
 
     mapping_result = resolve_bind_mount_mapping(
         expected_host_include_path,
@@ -136,8 +154,10 @@ def inspect_runtime_preflight(
 
     if diagnostics:
         return RuntimePreflightResult(
-            BLOCKED, container_id, mapping_result.mapping, inspection, conflict_inspection, tuple(diagnostics)
+            BLOCKED, container_id, mapping_result.mapping, inspection,
+            filesystem_inspection, conflict_inspection, tuple(diagnostics)
         )
     return RuntimePreflightResult(
-        SAFE_TO_CONSIDER, container_id, mapping_result.mapping, inspection, conflict_inspection, ()
+        SAFE_TO_CONSIDER, container_id, mapping_result.mapping, inspection,
+        filesystem_inspection, conflict_inspection, ()
     )
