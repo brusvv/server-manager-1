@@ -97,7 +97,7 @@ def _collect_once(
         ):
             diagnostics = (
                 result.diagnostics if isinstance(result, EngineExecResult) and result.diagnostics
-                else ("Engine stat operation did not complete cleanly with exit code zero and empty stderr",)
+                else ("Engine stat exec operation did not complete cleanly with exit code zero and empty stderr",)
             )
             return None, tuple(
                 f"container filesystem: {item}" for item in diagnostics
@@ -182,10 +182,12 @@ def collect_container_path_over_engine_session(
             or version.exit_code != 0
             or bool(version.stderr)
         ):
-            if isinstance(version, EngineExecResult):
+            if isinstance(version, EngineExecResult) and version.diagnostics:
                 diagnostics.extend(f"GNU stat capability: {item}" for item in version.diagnostics)
-            else:
+            elif not isinstance(version, EngineExecResult):
                 diagnostics.append("GNU stat capability probe returned an invalid result type")
+            else:
+                diagnostics.append("GNU stat capability probe did not complete cleanly with exit code zero and empty stderr")
         else:
             try:
                 version_text = version.stdout.decode("utf-8").splitlines()
