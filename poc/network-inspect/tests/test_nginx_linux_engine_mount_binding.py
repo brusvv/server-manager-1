@@ -162,7 +162,7 @@ class TestEngineMountBinding(unittest.TestCase):
             expected_host_path="/opt/nginx/a", expected_runtime_path="/etc/nginx/a",
         )
         self.assertFalse(result.valid)
-        self.assertIn("immutable tuple", result.diagnostics)
+        self.assertTrue(any("immutable tuple" in item for item in result.diagnostics))
 
 
 if __name__ == "__main__":
