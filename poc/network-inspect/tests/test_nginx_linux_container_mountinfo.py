@@ -129,7 +129,14 @@ class TestContainerMountInfoBinding(unittest.TestCase):
             ),
             mount_ids=(1, 42),
             unique_mount_ids=(1001, 1042),
-            mount_boundaries=(),
+            mount_boundaries=(
+                SimpleNamespace(
+                    parent_path="/",
+                    component_path="/etc/nginx",
+                    parent_mount_id=1,
+                    component_mount_id=42,
+                ),
+            ),
         )
 
     def test_binds_all_descriptor_mount_ids_to_same_namespace_snapshot(self):
@@ -195,7 +202,7 @@ class TestContainerMountInfoBinding(unittest.TestCase):
             os_api=FakeOS(),
         )
         self.assertFalse(result.valid)
-        self.assertIn("another container", result.diagnostics[0])
+        self.assertIn("collection or its same-session Engine root is invalid", result.diagnostics[0])
 
     def test_preserves_boundary_when_only_unique_mount_id_changes(self):
         self.collection.mount_ids = (1, 1)
@@ -225,7 +232,7 @@ class TestContainerMountInfoBinding(unittest.TestCase):
                 parent_path="/",
                 component_path="/etc/nginx",
                 parent_mount_id=1,
-                component_mount_id=999,
+                component_mount_id=42,
             ),
         )
         result = bind_container_mountinfo(
