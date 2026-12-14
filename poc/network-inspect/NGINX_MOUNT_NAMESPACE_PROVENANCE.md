@@ -33,9 +33,24 @@ The pinned `proc_fd` is the key additional capability: a future collector can at
 
 This is a candidate only. Linux documentation describes `mnt_id` as the ID of the mount containing the opened file and points to mountinfo for the corresponding mount record, but it does not, by itself, prove the exact cross-process behavior needed here: a collector-owned FD opened through another process's `/proc/<pid>/root` magic link, then correlated against that target process's mountinfo. That behavior must be demonstrated on supported kernels before the PR #53 gate is changed.
 
-## Required experiment before implementation
+## Opt-in kernel experiment added
 
-Add an opt-in Linux integration test (not a unit-test mock) using a disposable child process in a distinct private mount namespace:
+The branch now contains `tests/test_nginx_linux_mount_namespace_provenance.py`. It is deliberately excluded from ordinary CI execution and requires explicit opt-in on a disposable rootful Linux host with `CAP_SYS_ADMIN`:
+
+```sh
+NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest \\
+  poc/network-inspect/tests/test_nginx_linux_mount_namespace_provenance.py -v
+```
+
+The test forks a child, creates a private mount namespace, bind-mounts a temporary directory, pins the child with the existing pidfd/process-root handle, opens a file beneath `/proc/<pid>/root` using the existing `openat2` helper, reads that descriptor's ordinary `fdinfo mnt_id`, and checks that it resolves exactly once to the child-only bind mountpoint in the pinned target-process mountinfo. It also checks that the collector mountinfo does not contain that child-only mountpoint and that the child namespace differs from the collector namespace. The test revalidates the pinned process handle before completion. If namespace or mount privileges are unavailable, it reports an explicit skip.
+
+This test is not a Docker Engine integration test. It does not establish that `State.Pid` from a Docker Engine is mapped into the collector's procfs namespace or that Engine exec shares the same namespace.
+
+## Experiment requirements and coverage limits
+
+The opt-in test is a first kernel-level probe, not the complete validation matrix. Further testing must cover nested mount layers, a descriptor on the target root mount, process exit/PID replacement, namespace/root drift, supported kernel families, and repeated runs under different mount propagation configurations. It must remain distinct from the ordinary unit-test CI job and must not be reported as passed unless it is actually executed with the opt-in flag.
+
+A full integration test (not a unit-test mock) uses a disposable child process in a distinct private mount namespace:
 
 - Create a private mount namespace and a nested bind mount with a distinct mount ID.
 - Keep the child alive and pin it with the existing pidfd/process-root handle.
@@ -47,7 +62,7 @@ Add an opt-in Linux integration test (not a unit-test mock) using a disposable c
 - Record kernel release, architecture, mount propagation mode, and test prerequisites. Skip explicitly when required Linux capabilities are unavailable; never convert a skipped integration test into a pass claim.
 - Run the same experiment on each supported kernel family before broadening support.
 
-The test must use real mount namespaces and mounts. A mocked `fdinfo` string or synthetic mountinfo fixture cannot establish this kernel/VFS behavior.
+The test must use real mount namespaces and mounts. A mocked `fdinfo` string or synthetic mountinfo fixture cannot establish this kernel/VFS behavior. The new opt-in test is the initial implementation of this requirement, but it does not yet cover the full matrix above.
 
 ## Decision gate
 
