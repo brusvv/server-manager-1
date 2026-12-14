@@ -9,12 +9,12 @@
 - `HostEvidenceRequest` — expected host, Engine socket, full container ID, and host/runtime include paths, bound to a collection UUID and 256-bit nonce.
 - `EnginePeerIdentity` — PID, process start-time ticks, effective UID/GID, and executable path observed by a future collector.
 - `BindMountEvidence` — mount type, source, destination, and RW metadata.
-- `HostEvidenceEnvelope` — request bindings plus Engine/container/mount identity, both filesystem inspections, and monotonic collection timestamps.
+- `HostEvidenceEnvelope` — request bindings plus Engine/container/mount identity, primary filesystem inspections, two host and two container identity samples, two host and two container filesystem profiles, and monotonic collection timestamps.
 - `HostEvidenceValidation` — validation result and diagnostics.
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version 2;
+- strict record types and protocol version 3;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
 - full lowercase 64-character container ID;
@@ -23,6 +23,7 @@
 - bind-mount type and host path derivation from mount source/destination;
 - valid host and container filesystem inspections for their exact expected paths;
 - two host and two container filesystem profiles, all `SUPPORTED`, stable within each namespace, and compatible across all four cross-pairs;
+- primary inspection fields equal sample zero, and all four host/container identity cross-pairs match on aligned `(st_dev, st_ino)` values;
 - positive monotonic timestamps in nondecreasing order.
 
 ## Important non-guarantees
@@ -31,24 +32,23 @@ A valid result means only that the supplied records are structurally valid and i
 
 It does **not**:
 
-- authenticate the envelope or its sender;
 - prove that the claimed host identity is genuine;
 - prove that the socket peer is Docker Engine;
 - prove Docker Engine locality;
 - verify PID/start-time/executable observations against `/proc`;
 - prove freshness or prevent replay;
-- compare host/container device or inode values (the separate repeated identity gate does that);
+- authenticate the envelope or its sender;
 - authorize writes, backups, reloads, rollback, or configuration application.
 
 The nonce is a request/response binding field here, not an authentication mechanism. The pure validator intentionally has no clock, OS, socket, process, Docker, or filesystem access.
 
 ## Tests
 
-The unit tests cover valid evidence and mismatched nonce, collection ID, host ID, socket, container ID, mount type, mount-derived path, filesystem path/validity, malformed peer metadata, protocol version, and reversed collection timestamps.
+The unit tests cover valid evidence; mismatched nonce, collection ID, host ID, socket, container ID, mount type and mount-derived path; invalid filesystem inspection; OverlayFS and cross-device profile rejection; mount-profile drift; repeated host/container identity drift; malformed peer metadata; protocol version; and reversed collection timestamps.
 
-## Profile evidence and protocol version 2
+## Profile evidence and protocol version 3
 
-Protocol version 2 carries two resolved filesystem profiles for the host and two for the container in the envelope. The validator independently reruns the pure repeated profile gate against the envelope's exact host/runtime paths; it does not trust a caller-provided `SUPPORTED` flag. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
+Protocol version 3 carries two resolved filesystem profiles for the host and two for the container, plus two independent host and two independent container filesystem identity observations. The validator independently reruns both pure gates against the envelope's exact host/runtime paths: the repeated profile gate and the four-pair repeated identity gate. The primary inspection fields must equal sample zero; the validator does not trust a caller-provided gate status. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Any mismatching or indeterminate repeated identity comparison also invalidates it. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
 
 ## Next stages
 

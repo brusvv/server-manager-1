@@ -67,6 +67,8 @@ class HostEvidenceEnvelope:
     runtime_include_path: str
     host_filesystem_inspection: FilesystemInspection
     container_filesystem_inspection: FilesystemInspection
+    host_filesystem_samples: tuple[FilesystemInspection, ...]
+    container_filesystem_samples: tuple[FilesystemInspection, ...]
     host_filesystem_profiles: tuple[FilesystemProfile, ...]
     container_filesystem_profiles: tuple[FilesystemProfile, ...]
     collection_started_monotonic_ns: int
@@ -135,10 +137,10 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 2 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 2")
-    if envelope.protocol_version != 2 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 2")
+    if request.protocol_version != 3 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 3")
+    if envelope.protocol_version != 3 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 3")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
@@ -242,6 +244,74 @@ def validate_host_evidence_envelope(
         if inspection.path != expected_path:
             errors.append(f"{label}.path does not match its expected path")
 
+
+
+    for label, samples, first_inspection in (
+        ("host_filesystem_samples", envelope.host_filesystem_samples,
+         envelope.host_filesystem_inspection),
+        ("container_filesystem_samples", envelope.container_filesystem_samples,
+         envelope.container_filesystem_inspection),
+    ):
+        if not isinstance(samples, tuple) or len(samples) != 2:
+            errors.append(f"{label} must contain exactly two immutable samples")
+        elif any(not isinstance(item, FilesystemInspection) or not item.valid for item in samples):
+            errors.append(f"{label} must contain two valid FilesystemInspection records")
+        elif samples[0] != first_inspection:
+            errors.append(f"{label}[0] must equal the corresponding primary inspection")
+
+    # Import locally to avoid a module cycle: EngineMountBinding uses
+    # EnginePeerIdentity from this schema module.
+    if (
+        isinstance(envelope.mount, BindMountEvidence)
+        and isinstance(envelope.engine_peer, EnginePeerIdentity)
+        and _normalized_absolute_path(envelope.mount.source)
+        and _normalized_absolute_path(envelope.mount.destination)
+        and _normalized_absolute_path(envelope.host_include_path)
+        and _normalized_absolute_path(envelope.runtime_include_path)
+        and isinstance(envelope.engine_id, str)
+        and isinstance(envelope.container_id, str)
+    ):
+        try:
+            from nginx_linux_engine_mount_binding import (
+                EngineMountBinding, EngineMountBindingResult,
+            )
+            from nginx_mount_mapping import BindMountMapping
+            from nginx_repeated_identity_gate import compare_repeated_host_container_samples
+
+            mapping = BindMountMapping(
+                host_path=envelope.host_include_path,
+                runtime_path=envelope.runtime_include_path,
+                mount_source=envelope.mount.source,
+                mount_destination=envelope.mount.destination,
+                relative_path=posixpath.relpath(
+                    envelope.host_include_path, envelope.mount.source
+                ),
+                read_write=envelope.mount.read_write,
+            )
+            binding = EngineMountBinding(
+                engine_id=envelope.engine_id,
+                container_id=envelope.container_id,
+                engine_peer=envelope.engine_peer,
+                mapping=mapping,
+            )
+            identity_gate = compare_repeated_host_container_samples(
+                binding_result=EngineMountBindingResult(True, binding, ()),
+                host_samples=envelope.host_filesystem_samples,
+                container_samples=envelope.container_filesystem_samples,
+            )
+            if identity_gate.status != "MATCHED":
+                errors.extend(
+                    f"repeated identity evidence: {item}"
+                    for item in identity_gate.diagnostics
+                )
+                if not identity_gate.diagnostics:
+                    errors.append(
+                        f"repeated identity evidence returned {identity_gate.status}"
+                    )
+        except Exception as exc:
+            errors.append(
+                f"repeated identity evidence could not be validated ({type(exc).__name__})"
+            )
 
     profile_gate = compare_repeated_filesystem_profiles(
         host_profiles=envelope.host_filesystem_profiles,
