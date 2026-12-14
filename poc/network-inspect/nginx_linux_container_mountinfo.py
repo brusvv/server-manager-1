@@ -284,7 +284,10 @@ def bind_container_mountinfo(
         for index in range(1, len(observations)):
             parent = observations[index - 1]
             child = observations[index]
-            if parent.mount_id != child.mount_id:
+            if (
+                parent.mount_id != child.mount_id
+                or parent.unique_mount_id != child.unique_mount_id
+            ):
                 expected_boundaries.append((parent.path, child.path, parent.mount_id, child.mount_id))
         boundary_records: list[tuple[str, str, int, int]] = []
         for boundary in boundaries:
