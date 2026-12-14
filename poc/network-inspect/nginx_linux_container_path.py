@@ -308,7 +308,7 @@ def _walk_once(
     components: tuple[str, ...],
     proc_root: str,
     openat2_fn: Callable[[int, str, bool], int],
-    mount_id_reader: Callable[..., int],
+    mount_id_reader: Callable[[int, str], int],
     unique_mount_id_probe: Callable[[int], int],
     os_api: Any,
 ) -> _WalkSnapshot:
@@ -325,7 +325,7 @@ def _walk_once(
             raise ContainerPathTraversalError("pinned process root FD identity differs from PR #51 identity")
 
         observations.append(_observation("/", root_metadata))
-        mount_ids.append(mount_id_reader(root_fd, proc_root=proc_root))
+        mount_ids.append(mount_id_reader(root_fd, proc_root))
         unique_mount_ids.append(unique_mount_id_probe(root_fd))
 
         parent_fd = root_fd
@@ -349,7 +349,7 @@ def _walk_once(
                 )
 
             observations.append(_observation(current_path, metadata))
-            mount_ids.append(mount_id_reader(descriptor, proc_root=proc_root))
+            mount_ids.append(mount_id_reader(descriptor, proc_root))
             unique_mount_ids.append(unique_mount_id_probe(descriptor))
             parent_fd = descriptor
 
@@ -463,6 +463,11 @@ def collect_container_path_from_root(
                 parent_fd, component, is_directory=is_directory, os_api=os_api
             )
         )
+        reader = mount_id_reader
+        if reader is _read_mount_id:
+            reader = lambda descriptor, configured_proc_root: _read_mount_id(
+                descriptor, proc_root=configured_proc_root, os_api=os_api
+            )
 
         _revalidate_root(container_root, stage="before traversal")
         first = _walk_once(
@@ -471,7 +476,7 @@ def collect_container_path_from_root(
             components=components,
             proc_root=proc_root,
             openat2_fn=opener,
-            mount_id_reader=mount_id_reader,
+            mount_id_reader=reader,
             unique_mount_id_probe=unique_mount_id_probe,
             os_api=os_api,
         )
@@ -484,7 +489,7 @@ def collect_container_path_from_root(
             components=components,
             proc_root=proc_root,
             openat2_fn=opener,
-            mount_id_reader=mount_id_reader,
+            mount_id_reader=reader,
             unique_mount_id_probe=unique_mount_id_probe,
             os_api=os_api,
         )
@@ -513,7 +518,7 @@ def collect_container_path_from_root(
             mount_ids=first.mount_ids,
             unique_mount_ids=first.unique_mount_ids,
             proc_root=proc_root,
-            mount_id_reader=mount_id_reader,
+            mount_id_reader=reader,
             unique_mount_id_probe=unique_mount_id_probe,
             os_api=os_api,
         ):
