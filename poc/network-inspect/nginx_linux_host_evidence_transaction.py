@@ -285,7 +285,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=1,
+        protocol_version=2,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -295,7 +295,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=1,
+        protocol_version=2,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
@@ -313,6 +313,8 @@ def collect_local_host_evidence_transaction(
         runtime_include_path=binding.binding.mapping.runtime_path,
         host_filesystem_inspection=host_samples[0],
         container_filesystem_inspection=container_samples[0],
+        host_filesystem_profiles=tuple(host_profiles),
+        container_filesystem_profiles=tuple(container_profiles),
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )

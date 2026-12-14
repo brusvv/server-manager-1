@@ -14,7 +14,7 @@
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version;
+- strict record types and protocol version 2;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
 - full lowercase 64-character container ID;
@@ -22,6 +22,7 @@
 - Engine peer metadata shape;
 - bind-mount type and host path derivation from mount source/destination;
 - valid host and container filesystem inspections for their exact expected paths;
+- two host and two container filesystem profiles, all `SUPPORTED`, stable within each namespace, and compatible across all four cross-pairs;
 - positive monotonic timestamps in nondecreasing order.
 
 ## Important non-guarantees
@@ -36,7 +37,7 @@ It does **not**:
 - prove Docker Engine locality;
 - verify PID/start-time/executable observations against `/proc`;
 - prove freshness or prevent replay;
-- compare host/container device or inode values;
+- compare host/container device or inode values (the separate repeated identity gate does that);
 - authorize writes, backups, reloads, rollback, or configuration application.
 
 The nonce is a request/response binding field here, not an authentication mechanism. The pure validator intentionally has no clock, OS, socket, process, Docker, or filesystem access.
@@ -44,6 +45,10 @@ The nonce is a request/response binding field here, not an authentication mechan
 ## Tests
 
 The unit tests cover valid evidence and mismatched nonce, collection ID, host ID, socket, container ID, mount type, mount-derived path, filesystem path/validity, malformed peer metadata, protocol version, and reversed collection timestamps.
+
+## Profile evidence and protocol version 2
+
+Protocol version 2 carries two resolved filesystem profiles for the host and two for the container in the envelope. The validator independently reruns the pure repeated profile gate against the envelope's exact host/runtime paths; it does not trust a caller-provided `SUPPORTED` flag. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
 
 ## Next stages
 

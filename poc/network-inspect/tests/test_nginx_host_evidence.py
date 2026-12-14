@@ -6,6 +6,7 @@ import unittest
 
 import _loader  # noqa: F401
 from nginx_filesystem_inspector import inspect_path_evidence
+from nginx_linux_filesystem_profile import inspect_filesystem_profile
 from nginx_host_evidence import (
     BindMountEvidence,
     EnginePeerIdentity,
@@ -21,6 +22,10 @@ SOCKET = "/var/run/docker.sock"
 CONTAINER = "0123456789abcdef" * 4
 HOST_PATH = "/srv/server-manager/stream.conf"
 RUNTIME_PATH = "/etc/nginx/server-manager/stream.conf"
+
+
+def _profile(path, mountinfo):
+    return inspect_filesystem_profile(path, mountinfo)
 
 
 def _filesystem(path):
@@ -44,7 +49,7 @@ def _filesystem(path):
 
 def _request(**changes):
     values = {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "expected_host_id": HOST_ID,
@@ -59,7 +64,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -83,6 +88,8 @@ def _envelope(**changes):
         "runtime_include_path": RUNTIME_PATH,
         "host_filesystem_inspection": _filesystem(HOST_PATH),
         "container_filesystem_inspection": _filesystem(RUNTIME_PATH),
+        "host_filesystem_profiles": (_profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
+        "container_filesystem_profiles": (_profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
         "collection_started_monotonic_ns": 100,
         "collection_finished_monotonic_ns": 200,
     }
@@ -216,6 +223,24 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("engine_id must be a non-empty string", result.diagnostics)
 
+
+    def test_overlay_profile_evidence_is_rejected(self):
+        overlay = _profile(RUNTIME_PATH, "41 1 0:42 / /etc/nginx/server-manager rw - overlay overlay rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(container_filesystem_profiles=(overlay, overlay)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("OverlayFS" in item for item in result.diagnostics))
+
+    def test_cross_device_profile_evidence_is_rejected(self):
+        other = _profile(RUNTIME_PATH, "41 1 8:2 / /etc/nginx/server-manager rw - ext4 /dev/vdb1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(container_filesystem_profiles=(other, other)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("major:minor" in item for item in result.diagnostics))
+
+    def test_profile_mount_drift_is_rejected(self):
+        second = _profile(HOST_PATH, "37 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        result = validate_host_evidence_envelope(_request(), _envelope(host_filesystem_profiles=(_envelope().host_filesystem_profiles[0], second)))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("mount identity changed" in item for item in result.diagnostics))
 
 if __name__ == "__main__":
     unittest.main()
