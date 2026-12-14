@@ -47,3 +47,8 @@ Callers must close the session in a `finally` block and treat close diagnostics 
 ## Tests
 
 Tests use mocked HTTP responses, fake sockets, synthetic procfs snapshots, and no real Docker daemon. They cover persistent connection reuse, fixed stat argv, multiplex parsing, exit-state validation, process drift, and socket-path replacement.
+
+
+## Mountinfo acquisition
+
+The session also exposes `run_mountinfo()`. It invokes one fixed command, `cat /proc/self/mountinfo`, without a shell or caller-controlled argv/path, on the same retained peer-verified Engine connection. Output is capped at 256 KiB and returned as bytes for strict UTF-8 parsing. This is read-only namespace evidence, not a pinned mount-namespace snapshot; consumers must treat malformed, missing, oversized, or failed output as indeterminate.
