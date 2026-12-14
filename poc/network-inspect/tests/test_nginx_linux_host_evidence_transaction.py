@@ -180,7 +180,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         session = FakeSession(close_diagnostics=("Engine peer process identity changed",))
         result, session, _, host_calls = _run(session=session)
         self.assertFalse(result.valid)
-        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertEqual(host_calls, [HOST_PATH, HOST_PATH])
         self.assertIsNone(result.envelope)
         self.assertTrue(any("identity changed" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
