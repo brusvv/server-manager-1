@@ -2,8 +2,8 @@
 """Opt-in real-kernel test for fdinfo mnt_id provenance via /proc/<pid>/root.
 
 Run only on a disposable rootful Linux host with CAP_SYS_ADMIN:
-  NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest \
-    poc/network-inspect/tests/test_nginx_linux_mount_namespace_provenance.py -v
+  NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest discover \
+    -s poc/network-inspect/tests -p 'test_nginx_linux_mount_namespace_provenance.py' -v
 
 The normal POC unit-test workflow skips this test. It is not a Docker test and
 must not be treated as evidence for Docker Engine PID/namespace mapping.
