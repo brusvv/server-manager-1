@@ -233,7 +233,7 @@ class VerifiedEngineSession:
             or path == "/"
             or os.path.normpath(path) != path
             or "\\" in path
-            or any(part in ("", ".", "..") for part in path.split("/"))
+            or any(part in ("", ".", "..") for part in path.split("/")[1:])
             or any(ord(char) < 32 or ord(char) == 127 for char in path)
         ):
             return EngineExecResult(
