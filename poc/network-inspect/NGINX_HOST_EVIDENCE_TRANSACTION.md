@@ -12,9 +12,10 @@
 6. Collect container identity sample B and bounded container mountinfo B through the same Engine session.
 7. Collect host identity sample B and bounded host mountinfo B.
 8. Require two stable, supported profiles on each side and all four compatible host/container profile cross-pairs.
-9. Only then run the four-pair repeated `(st_dev, st_ino)` identity gate.
-10. Close the same Engine session and revalidate peer process, socket path, and connection socket identity.
-11. Only if every stage passes, create and structurally validate the request/envelope pair.
+9. Bind every component in both host walks and all four container walks to its kernel fdinfo `mnt_id`; the pure envelope validator resolves each component against the corresponding mountinfo snapshot and requires the IDs to match.
+10. Only then run the four-pair repeated `(st_dev, st_ino)` identity gate.
+11. Close the same Engine session and revalidate peer process, socket path, and connection socket identity.
+12. Only if every stage passes, create and structurally validate the request/envelope pair.
 
 Mount profile drift, unsupported/unknown filesystems, malformed or failed mountinfo acquisition, identity drift, collector errors, provenance drift, or close-time failures block envelope creation. OverlayFS remains `INDETERMINATE`.
 
@@ -35,6 +36,10 @@ Mountinfo reads are bounded namespace-local snapshots, not pinned namespace hand
 - Does not eliminate inode reuse or make observations atomic.
 - Does not integrate Runtime Preflight or change `SAFE_TO_CONSIDER`.
 - No installer/Compose integration, writes, backups, reloads, rollback, or production actions.
+
+## Tests
+
+Protocol v8 carries two host mount-ID arrays and four container mount-ID arrays; missing or mismatched component IDs block the envelope. This is the kernel's fdinfo mount identifier, not a direct `statx(2)` call, and it does not pin the mount or eliminate path replacement races.
 
 ## Tests
 

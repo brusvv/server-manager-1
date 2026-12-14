@@ -32,6 +32,7 @@ class EngineFilesystemCollectionResult:
     inspection: FilesystemInspection | None
     diagnostics: tuple[str, ...]
     mount_namespace_samples: tuple[tuple[int, int], ...] = ()
+    mount_id_samples: tuple[tuple[int, ...], ...] = ()
 
 
 def _path_chain(path: str) -> tuple[str, ...]:
@@ -41,32 +42,35 @@ def _path_chain(path: str) -> tuple[str, ...]:
     )
 
 
-def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None, tuple[int, int] | None, str | None]:
+def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None, tuple[int, int] | None, int | None, str | None]:
     if not isinstance(stdout, bytes):
-        return None, None, f"GNU stat returned non-byte output for {path!r}"
+        return None, None, None, f"GNU stat returned non-byte output for {path!r}"
     try:
         text = stdout.decode("ascii")
     except UnicodeDecodeError:
-        return None, None, f"GNU stat returned non-ASCII metadata for {path!r}"
-    match = re.fullmatch(r"SMST1 ([0-9]+) ([0-9]+)\n([^\n]+)\nSMST1-END ([0-9]+) ([0-9]+)\n?", text)
+        return None, None, None, f"GNU stat returned non-ASCII metadata for {path!r}"
+    match = re.fullmatch(r"SMST2 ([0-9]+) ([0-9]+) ([0-9]+)\n([^\n]+)\nSMST2-END ([0-9]+) ([0-9]+)\n?", text)
     if match is None:
-        return None, None, f"GNU stat namespace framing is malformed for {path!r}"
+        return None, None, None, f"GNU stat namespace framing is malformed for {path!r}"
     namespace_before = (int(match.group(1)), int(match.group(2)))
-    namespace_after = (int(match.group(4)), int(match.group(5)))
+    mount_id = int(match.group(3))
+    namespace_after = (int(match.group(5)), int(match.group(6)))
+    if mount_id <= 0:
+        return None, None, None, f"kernel returned an invalid mount ID for {path!r}"
     if namespace_before != namespace_after or namespace_before[1] <= 0:
-        return None, None, f"mount namespace changed during stat for {path!r}"
-    fields = match.group(3).split()
+        return None, None, None, f"mount namespace changed during stat for {path!r}"
+    fields = match.group(4).split()
     if len(fields) != 5:
-        return None, None, f"GNU stat returned malformed metadata for {path!r}"
+        return None, None, None, f"GNU stat returned malformed metadata for {path!r}"
     try:
         raw_mode, uid, gid, device, inode = (
             int(fields[0], 16), int(fields[1], 10), int(fields[2], 10),
             int(fields[3], 10), int(fields[4], 10),
         )
     except ValueError:
-        return None, None, f"GNU stat returned non-numeric metadata for {path!r}"
+        return None, None, None, f"GNU stat returned non-numeric metadata for {path!r}"
     if min(raw_mode, uid, gid, device, inode) < 0:
-        return None, None, f"GNU stat returned negative metadata for {path!r}"
+        return None, None, None, f"GNU stat returned negative metadata for {path!r}"
     if stat.S_ISDIR(raw_mode):
         kind = "directory"
     elif stat.S_ISREG(raw_mode):
@@ -82,11 +86,12 @@ def _parse_stat_output(stdout: object, path: str) -> tuple[dict[str, Any] | None
         "device": device,
         "inode": inode,
         "is_symlink": stat.S_ISLNK(raw_mode),
-    }, namespace_before, None
+    }, namespace_before, mount_id, None
 
 
 def _collect_once(session: VerifiedEngineSession, path: str):
     observations: list[dict[str, Any]] = []
+    mount_ids: list[int] = []
     namespace_identity: tuple[int, int] | None = None
     for component_path in _path_chain(path):
         result = session.run_stat_path_snapshot(component_path)
@@ -100,20 +105,21 @@ def _collect_once(session: VerifiedEngineSession, path: str):
                 result.diagnostics if isinstance(result, EngineExecResult) and result.diagnostics
                 else ("Engine stat exec operation did not complete cleanly with exit code zero and empty stderr",)
             )
-            return None, None, tuple(f"container filesystem: {item}" for item in diagnostics)
-        observation, observed_namespace, error = _parse_stat_output(result.stdout, component_path)
+            return None, None, None, tuple(f"container filesystem: {item}" for item in diagnostics)
+        observation, observed_namespace, mount_id, error = _parse_stat_output(result.stdout, component_path)
         if error:
-            return None, None, (f"container filesystem: {error}",)
+            return None, None, None, (f"container filesystem: {error}",)
         if namespace_identity is None:
             namespace_identity = observed_namespace
         elif observed_namespace != namespace_identity:
-            return None, None, ("container filesystem mount namespace changed between component stats",)
+            return None, None, None, ("container filesystem mount namespace changed between component stats",)
         observations.append(observation)
+        mount_ids.append(mount_id)
         if observation["is_symlink"]:
-            return observations, namespace_identity, ()
+            return observations, namespace_identity, tuple(mount_ids), ()
         if component_path != path and observation["kind"] != "directory":
-            return observations, namespace_identity, ()
-    return observations, namespace_identity, ()
+            return observations, namespace_identity, tuple(mount_ids), ()
+    return observations, namespace_identity, tuple(mount_ids), ()
 
 
 def _valid_path(path: object) -> bool:
@@ -148,6 +154,7 @@ def collect_container_path_on_open_engine_session(
     diagnostics: list[str] = []
     inspection: FilesystemInspection | None = None
     namespace_samples: list[tuple[int, int]] = []
+    mount_id_samples: list[tuple[int, ...]] = []
     try:
         version = session.run_stat_version()
         if (
@@ -171,7 +178,7 @@ def collect_container_path_on_open_engine_session(
                 diagnostics.append("container stat is not GNU coreutils; refusing an unverified output contract")
 
         if not diagnostics:
-            first, first_namespace, first_errors = _collect_once(session, path)
+            first, first_namespace, first_mount_ids, first_errors = _collect_once(session, path)
             diagnostics.extend(first_errors)
             if first is not None and not diagnostics:
                 first_inspection = inspect_path_evidence(
@@ -182,7 +189,7 @@ def collect_container_path_on_open_engine_session(
                 if not first_inspection.valid:
                     diagnostics.extend(f"container filesystem: {item}" for item in first_inspection.diagnostics)
             if first is not None and not diagnostics:
-                second, second_namespace, second_errors = _collect_once(session, path)
+                second, second_namespace, second_mount_ids, second_errors = _collect_once(session, path)
                 diagnostics.extend(second_errors)
                 if second is not None and not diagnostics:
                     if first_namespace is None or second_namespace is None:
@@ -191,8 +198,11 @@ def collect_container_path_on_open_engine_session(
                         diagnostics.append("container filesystem mount namespace changed between consecutive component walks")
                     elif first != second:
                         diagnostics.append("container filesystem metadata changed between consecutive component walks")
+                    elif first_mount_ids != second_mount_ids:
+                        diagnostics.append("container filesystem mount IDs changed between consecutive component walks")
                     else:
                         namespace_samples.extend((first_namespace, second_namespace))
+                        mount_id_samples.extend((first_mount_ids, second_mount_ids))
                         inspection = inspect_path_evidence(
                             path, second, expected_uid=expected_uid, expected_gid=expected_gid,
                             reject_group_world_writable=reject_group_world_writable,
@@ -203,7 +213,7 @@ def collect_container_path_on_open_engine_session(
         diagnostics.append(f"container filesystem collection failed closed ({type(exc).__name__})")
     return EngineFilesystemCollectionResult(
         not diagnostics and inspection is not None and inspection.valid,
-        engine_result, container_id, inspection, tuple(diagnostics), tuple(namespace_samples),
+        engine_result, container_id, inspection, tuple(diagnostics), tuple(namespace_samples), tuple(mount_id_samples),
     )
 
 
@@ -255,5 +265,5 @@ def collect_container_path_over_engine_session(
     diagnostics = result.diagnostics + tuple(f"Engine session close: {item}" for item in close_errors)
     return EngineFilesystemCollectionResult(
         result.valid and not close_errors, result.engine_result, result.container_id,
-        result.inspection, diagnostics, result.mount_namespace_samples,
+        result.inspection, diagnostics, result.mount_namespace_samples, result.mount_id_samples,
     )

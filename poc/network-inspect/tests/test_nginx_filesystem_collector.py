@@ -11,7 +11,7 @@ from nginx_filesystem_collector import collect_path_evidence
 
 
 @unittest.skipUnless(
-    hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+    hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_PATH")
     and os.stat in getattr(os, "supports_dir_fd", set()),
     "requires Linux/POSIX descriptor-relative no-follow operations",
 )
@@ -28,6 +28,8 @@ class TestFilesystemCollector(unittest.TestCase):
             self.assertEqual(result.inspection.path, target)
             self.assertEqual(result.inspection.components[-1].kind, "regular")
             self.assertFalse(result.inspection.components[-1].is_symlink)
+            self.assertEqual(len(result.mount_ids), len(result.inspection.components))
+            self.assertTrue(all(isinstance(value, int) and value > 0 for value in result.mount_ids))
 
     def test_leaf_symlink_is_rejected_without_following(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -26,6 +26,7 @@ class FakeSession:
         self.closed = False
         self.stat_paths = []
         self.namespace_results = [(8, 4026531840)] * 10
+        self.mount_id_results = None
 
     def run_stat_version(self):
         return self.version
@@ -39,9 +40,10 @@ class FakeSession:
     def run_stat_path_snapshot(self, path):
         result = self.run_stat_path(path)
         device, inode = self.namespace_results.pop(0)
+        mount_id = self.mount_id_results.pop(0) if self.mount_id_results is not None else (41 if path == "/etc/nginx" or path.startswith("/etc/nginx/") else 1)
         if not result.valid:
             return result
-        output = f"SMST1 {device} {inode}\n".encode() + result.stdout + f"SMST1-END {device} {inode}\n".encode()
+        output = f"SMST2 {device} {inode} {mount_id}\n".encode() + result.stdout + f"SMST2-END {device} {inode}\n".encode()
         return EngineExecResult(True, 0, output, b"", ())
 
     def close(self):
@@ -103,6 +105,8 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         self.assertEqual(result.inspection.path, TARGET)
         self.assertEqual(len(result.inspection.components), 5)
         self.assertEqual(len(session.stat_paths), 10)
+        self.assertEqual(len(result.mount_id_samples), 2)
+        self.assertEqual(result.mount_id_samples[0], (1, 1, 41, 41, 41))
         self.assertEqual(session.stat_paths[:5], [
             "/", "/etc", "/etc/nginx", "/etc/nginx/stream.d", TARGET
         ])
@@ -164,6 +168,13 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         self.assertTrue(any("changed between consecutive component walks" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
 
+    def test_rejects_mount_id_drift_between_repeated_walks(self):
+        session = FakeSession(_valid_walk() + _valid_walk())
+        session.mount_id_results = [1, 1, 41, 41, 41, 1, 1, 41, 41, 99]
+        result, session, _ = _run(session)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("mount IDs changed" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
     def test_rejects_metadata_drift_between_walks(self):
         session = FakeSession(_valid_walk() + _valid_walk(leaf_inode=99))
         result, session, _ = _run(session)

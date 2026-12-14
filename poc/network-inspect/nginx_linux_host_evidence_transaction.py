@@ -146,6 +146,8 @@ def collect_local_host_evidence_transaction(
     container_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
     host_filesystem_namespace_samples: list[MountNamespaceIdentity] = []
     container_filesystem_namespace_samples: list[MountNamespaceIdentity] = []
+    host_mount_id_samples: list[tuple[int, ...]] = []
+    container_mount_id_samples: list[tuple[int, ...]] = []
     binding: EngineMountBindingResult | None = None
     repeated_gate: RepeatedIdentityGateResult | None = None
     profile_gate: FilesystemProfileGateResult | None = None
@@ -216,6 +218,10 @@ def collect_local_host_evidence_transaction(
             container_filesystem_namespace_samples.extend(
                 MountNamespaceIdentity(device, inode) for device, inode in container_result.mount_namespace_samples
             )
+            if not isinstance(container_result.mount_id_samples, tuple) or len(container_result.mount_id_samples) != 2:
+                diagnostics.append(f"container filesystem sample {sample_index + 1} lacks two mount-ID-bound walks")
+                break
+            container_mount_id_samples.extend(container_result.mount_id_samples)
             container_samples.append(container_result.inspection)
 
             try:
@@ -308,6 +314,10 @@ def collect_local_host_evidence_transaction(
                 diagnostics.append(f"host filesystem sample {sample_index + 1} path does not match the Engine-derived host path")
                 break
             host_samples.append(host_result.inspection)
+            if not isinstance(host_result.mount_ids, tuple) or len(host_result.mount_ids) != len(host_result.inspection.components):
+                diagnostics.append(f"host filesystem sample {sample_index + 1} lacks one kernel mount ID per path component")
+                break
+            host_mount_id_samples.append(host_result.mount_ids)
 
             try:
                 host_snapshot = host_mountinfo_snapshot_reader()
@@ -378,6 +388,7 @@ def collect_local_host_evidence_transaction(
         or len(host_profiles) != 2 or len(container_profiles) != 2
         or len(host_namespace_samples) != 2 or len(container_namespace_samples) != 2
         or len(host_filesystem_namespace_samples) != 2 or len(container_filesystem_namespace_samples) != 4
+        or len(host_mount_id_samples) != 2 or len(container_mount_id_samples) != 4
     ):
         return HostEvidenceTransactionResult(
             False, None, None, None, engine_result, binding, tuple(diagnostics),
@@ -388,7 +399,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=7,
+        protocol_version=8,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -398,7 +409,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=7,
+        protocol_version=8,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
@@ -428,6 +439,8 @@ def collect_local_host_evidence_transaction(
         container_mountinfo_samples=tuple(container_mountinfo_samples),
         host_filesystem_namespace_samples=tuple(host_filesystem_namespace_samples),
         container_filesystem_namespace_samples=tuple(container_filesystem_namespace_samples),
+        host_mount_id_samples=tuple(host_mount_id_samples),
+        container_mount_id_samples=tuple(container_mount_id_samples),
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )
