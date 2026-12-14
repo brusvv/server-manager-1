@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Opt-in real-kernel test for fdinfo mnt_id provenance via /proc/<pid>/root.
+
+Run only on a disposable rootful Linux host with CAP_SYS_ADMIN:
+  NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest \
+    poc/network-inspect/tests/test_nginx_linux_mount_namespace_provenance.py -v
+
+The normal POC unit-test workflow skips this test. It is not a Docker test and
+must not be treated as evidence for Docker Engine PID/namespace mapping.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import platform
+import signal
+import tempfile
+import time
+import unittest
+
+import _loader  # noqa: F401
+from nginx_linux_process_root import open_process_root_handle
+from nginx_linux_container_path import _openat2_syscall
+from nginx_linux_mountinfo_collector import read_host_mountinfo
+
+
+_RUN = os.environ.get("NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION") == "1"
+_LINUX = sys_platform_linux = platform.system() == "Linux"
+_SUPPORTED = (
+    _LINUX
+    and hasattr(os, "pidfd_open")
+    and hasattr(os, "O_PATH")
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "fork")
+)
+
+
+def _mountinfo_entries(text: str):
+    entries = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 10 or "-" not in fields:
+            raise ValueError("malformed mountinfo line in integration snapshot")
+        separator = fields.index("-")
+        if separator < 6 or separator + 3 >= len(fields):
+            raise ValueError("malformed mountinfo separator in integration snapshot")
+        mount_id = int(fields[0])
+        mountpoint = fields[4]
+        for encoded, decoded in ((r"\\040", " "), (r"\\011", "\t"), (r"\\012", "\n"), (r"\\134", "\\")):
+            mountpoint = mountpoint.replace(encoded, decoded)
+        entries.append((mount_id, mountpoint))
+    return entries
+
+
+def _read_pinned_mountinfo(proc_fd: int) -> str:
+    descriptor = os.open(
+        "mountinfo",
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        dir_fd=proc_fd,
+    )
+    try:
+        chunks = bytearray()
+        while len(chunks) <= 256 * 1024:
+            chunk = os.read(descriptor, min(8192, 256 * 1024 + 1 - len(chunks)))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+        if len(chunks) > 256 * 1024:
+            raise ValueError("target mountinfo snapshot exceeded size limit")
+        return bytes(chunks).decode("utf-8")
+    finally:
+        os.close(descriptor)
+
+
+def _fdinfo_mount_id(fd: int) -> int:
+    descriptor = os.open(
+        f"/proc/self/fdinfo/{fd}",
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+    )
+    try:
+        payload = os.read(descriptor, 8193)
+    finally:
+        os.close(descriptor)
+    if len(payload) > 8192:
+        raise ValueError("descriptor fdinfo record exceeded size limit")
+    matches = [
+        fields[1]
+        for line in payload.decode("ascii").splitlines()
+        if line.startswith("mnt_id:") and len(fields := line.split()) == 2
+    ]
+    if len(matches) != 1 or not matches[0].isdigit() or int(matches[0]) <= 0:
+        raise ValueError("descriptor fdinfo has no unique positive mnt_id")
+    return int(matches[0])
+
+
+def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: int) -> None:
+    """Fork child: create a private mount namespace and bind source on target."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        unshare = libc.unshare
+        unshare.argtypes = [ctypes.c_int]
+        unshare.restype = ctypes.c_int
+        mount = libc.mount
+        mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+        mount.restype = ctypes.c_int
+
+        CLONE_NEWNS = 0x00020000
+        MS_BIND = 4096
+        MS_REC = 16384
+        MS_PRIVATE = 1 << 18
+
+        if unshare(CLONE_NEWNS) != 0:
+            error = ctypes.get_errno()
+            os.write(ready_fd, f"SKIP unshare: errno={error}\\n".encode())
+            os._exit(0)
+        if mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
+            error = ctypes.get_errno()
+            os.write(ready_fd, f"SKIP make-private: errno={error}\\n".encode())
+            os._exit(0)
+        if mount(os.fsencode(source), os.fsencode(target), None, MS_BIND | MS_REC, None) != 0:
+            error = ctypes.get_errno()
+            os.write(ready_fd, f"SKIP bind-mount: errno={error}\\n".encode())
+            os._exit(0)
+
+        os.write(ready_fd, b"READY\\n")
+        os.read(release_fd, 1)
+        os._exit(0)
+    except BaseException as exc:
+        try:
+            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\\n".encode())
+        finally:
+            os._exit(2)
+
+
+@unittest.skipUnless(_SUPPORTED and _RUN, "opt-in rootful Linux mount-namespace integration test")
+class TestMountNamespaceProvenance(unittest.TestCase):
+    def test_host_opened_descriptor_mnt_id_resolves_in_target_process_mountinfo(self):
+        with tempfile.TemporaryDirectory(prefix="network-inspect-mntns-") as temporary:
+            source = os.path.join(temporary, "source")
+            target = os.path.join(temporary, "target")
+            os.mkdir(source)
+            os.mkdir(target)
+            with open(os.path.join(source, "probe.txt"), "wb") as stream:
+                stream.write(b"mount namespace provenance probe\\n")
+
+            ready_read, ready_write = os.pipe()
+            release_read, release_write = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(ready_read)
+                os.close(release_write)
+                _child_mount_namespace(source, target, ready_write, release_read)
+                os._exit(2)
+
+            os.close(ready_write)
+            os.close(release_read)
+            handle = None
+            opened = []
+            try:
+                status = os.read(ready_read, 512).decode("utf-8", "replace").strip()
+                if status.startswith("SKIP "):
+                    self.skipTest(status)
+                self.assertEqual(status, "READY", status)
+
+                handle = open_process_root_handle(pid)
+                collector_ns = os.stat("/proc/self/ns/mnt")
+                self.assertNotEqual(
+                    (collector_ns.st_dev, collector_ns.st_ino),
+                    handle.mount_namespace_identity,
+                    "test child did not enter a distinct mount namespace",
+                )
+
+                target_fd = _openat2_syscall(
+                    handle.root_fd, "target", is_directory=True
+                )
+                opened.append(target_fd)
+                probe_fd = _openat2_syscall(
+                    target_fd, "probe.txt", is_directory=False
+                )
+                opened.append(probe_fd)
+
+                ordinary_mount_id = _fdinfo_mount_id(probe_fd)
+                target_entries = _mountinfo_entries(_read_pinned_mountinfo(handle.proc_fd))
+                collector_entries = _mountinfo_entries(read_host_mountinfo())
+
+                target_matches = [entry for entry in target_entries if entry[0] == ordinary_mount_id]
+                self.assertEqual(
+                    len(target_matches), 1,
+                    f"fdinfo mnt_id={ordinary_mount_id} did not resolve exactly once in target mountinfo",
+                )
+                target_mountpoint = os.path.join(temporary, "target")
+                self.assertEqual(
+                    target_matches[0][1], target_mountpoint,
+                    "descriptor mnt_id resolved to an unexpected target mountpoint",
+                )
+                self.assertFalse(
+                    any(entry[1] == target_mountpoint for entry in collector_entries),
+                    "collector namespace unexpectedly contains the child-only bind mountpoint",
+                )
+                self.assertTrue(handle.revalidate())
+            finally:
+                for descriptor in reversed(opened):
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+                if handle is not None:
+                    handle.close()
+                try:
+                    os.write(release_write, b"x")
+                except OSError:
+                    pass
+                os.close(release_write)
+                os.close(ready_read)
+                try:
+                    _pid, wait_status = os.waitpid(pid, 0)
+                    if os.waitstatus_to_exitcode(wait_status) not in (0,):
+                        self.fail("mount-namespace child exited abnormally")
+                except ChildProcessError:
+                    pass
+
+
+if __name__ == "__main__":
+    unittest.main()
