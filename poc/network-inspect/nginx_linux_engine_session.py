@@ -31,6 +31,7 @@ _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_STAT_OUTPUT_BYTES = 64 * 1024
 _MAX_MOUNTINFO_OUTPUT_BYTES = 256 * 1024
 _MOUNTINFO_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMNS1 %s\\n" "$before"; cat "/proc/$$/mountinfo"; printf "\\nSMNS1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
+_STAT_PATH_SNAPSHOT_COMMAND = 'set -eu; before=$(stat -Lc "%d %i" "/proc/$$/ns/mnt"); printf "SMST1 %s\\n" "$before"; stat -c "' + _STAT_FORMAT + '" -- "$1"; printf "\\nSMST1-END %s\\n" "$(stat -Lc "%d %i" "/proc/$$/ns/mnt")"'
 _STAT_FORMAT = "%f %u %g %d %i"
 
 
@@ -245,6 +246,20 @@ class VerifiedEngineSession:
                 ("stat path must be a normalized absolute non-root path without control characters",),
             )
         return self._run_fixed_readonly_exec(["stat", "-c", _STAT_FORMAT, "--", path], operation="GNU stat")
+
+    def run_stat_path_snapshot(self, path: object) -> EngineExecResult:
+        """Stat one fixed path and bind its metadata to the shell mount namespace."""
+        if (
+            not isinstance(path, str) or not path.startswith("/")
+            or os.path.normpath(path) != path or "\\" in path
+            or any(part in ("", ".", "..") for part in path.split("/")[1:])
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)
+        ):
+            return EngineExecResult(False, None, b"", b"", ("stat snapshot path must be a normalized absolute path",))
+        return self._run_fixed_readonly_exec(
+            ["sh", "-c", _STAT_PATH_SNAPSHOT_COMMAND, "sh", path],
+            operation="GNU stat namespace snapshot", max_output_bytes=512,
+        )
 
     def run_mount_namespace_identity(self) -> EngineExecResult:
         """Read the mount namespace object identity through fixed GNU stat."""
