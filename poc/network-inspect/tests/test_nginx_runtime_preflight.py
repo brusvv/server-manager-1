@@ -7,6 +7,7 @@ import unittest
 
 import _loader  # noqa: F401
 from nginx_runtime_preflight import BLOCKED, SAFE_TO_CONSIDER, inspect_runtime_preflight
+from nginx_filesystem_inspector import inspect_path_evidence
 
 
 HOST = "/srv/server-manager/stream.conf"
@@ -37,6 +38,25 @@ def _dump(root=ROOT, include=RUNTIME):
     )
 
 
+def _filesystem(path=RUNTIME):
+    parts = path.strip("/").split("/")
+    paths = ("/",) + tuple("/" + "/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    observations = []
+    for index, component in enumerate(paths):
+        leaf = index == len(paths) - 1
+        observations.append({
+            "path": component,
+            "kind": "regular" if leaf else "directory",
+            "mode": 0o644 if leaf else 0o755,
+            "uid": 0,
+            "gid": 0,
+            "device": 2049,
+            "inode": index + 10,
+            "is_symlink": False,
+        })
+    return inspect_path_evidence(path, observations)
+
+
 def _inspect(**overrides):
     args = {
         "actual_container_id": CONTAINER,
@@ -48,6 +68,7 @@ def _inspect(**overrides):
         "expected_runtime_include_path": RUNTIME,
         "expected_root_config_path": ROOT,
         "candidate_include": CANDIDATE,
+        "container_filesystem_inspection": _filesystem(),
     }
     args.update(overrides)
     return inspect_runtime_preflight(**args)
@@ -62,6 +83,22 @@ class TestRuntimePreflight(unittest.TestCase):
         self.assertIsNotNone(result.mapping)
         self.assertIsNotNone(result.nginx_inspection)
         self.assertEqual(result.diagnostics, ())
+
+    def test_missing_filesystem_evidence_blocks(self):
+        result = _inspect(container_filesystem_inspection=None)
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("filesystem inspection is required" in x for x in result.diagnostics))
+
+    def test_filesystem_evidence_for_different_path_blocks(self):
+        result = _inspect(container_filesystem_inspection=_filesystem("/etc/nginx/other.conf"))
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("does not match expected runtime include path" in x for x in result.diagnostics))
+
+    def test_invalid_filesystem_evidence_blocks(self):
+        invalid = inspect_path_evidence(RUNTIME, [])
+        result = _inspect(container_filesystem_inspection=invalid)
+        self.assertEqual(result.status, BLOCKED)
+        self.assertTrue(any("container filesystem:" in x for x in result.diagnostics))
 
     def test_existing_managed_listener_does_not_collide_with_replacement(self):
         result = _inspect()
