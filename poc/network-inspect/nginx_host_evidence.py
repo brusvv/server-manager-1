@@ -87,6 +87,8 @@ class HostEvidenceEnvelope:
     container_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
     host_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
     container_mountinfo_samples: tuple[MountInfoSnapshotEvidence, ...]
+    host_filesystem_namespace_samples: tuple[MountNamespaceIdentity, ...]
+    container_filesystem_namespace_samples: tuple[MountNamespaceIdentity, ...]
     collection_started_monotonic_ns: int
     collection_finished_monotonic_ns: int
 
@@ -153,10 +155,10 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 5 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 5")
-    if envelope.protocol_version != 5 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 5")
+    if request.protocol_version != 6 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 6")
+    if envelope.protocol_version != 6 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 6")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
@@ -365,6 +367,24 @@ def validate_host_evidence_envelope(
             recomputed = inspect_filesystem_profile(expected_path, snapshot.mountinfo_text)
             if recomputed != profiles[index]:
                 errors.append(f"{label}[{index}] mountinfo content does not reproduce its filesystem profile")
+
+    for label, samples, mount_samples, expected_length, repeats in (
+        ("host_filesystem_namespace_samples", envelope.host_filesystem_namespace_samples, envelope.host_mount_namespace_samples, 2, 1),
+        ("container_filesystem_namespace_samples", envelope.container_filesystem_namespace_samples, envelope.container_mount_namespace_samples, 4, 2),
+    ):
+        if not isinstance(samples, tuple) or len(samples) != expected_length:
+            errors.append(f"{label} must contain exactly {expected_length} namespace-bound filesystem samples")
+            continue
+        if not isinstance(mount_samples, tuple) or len(mount_samples) != 2:
+            errors.append(f"{label} cannot bind to malformed mount namespace samples")
+            continue
+        for index, identity in enumerate(samples):
+            if not isinstance(identity, MountNamespaceIdentity) or not _nonnegative_int(identity.device) or not _positive_int(identity.inode):
+                errors.append(f"{label}[{index}] has an invalid namespace identity")
+                continue
+            mount_index = index if repeats == 1 else index // repeats
+            if identity != mount_samples[mount_index]:
+                errors.append(f"{label}[{index}] does not match its associated mountinfo namespace")
 
     profile_gate = compare_repeated_filesystem_profiles(
         host_profiles=envelope.host_filesystem_profiles,
