@@ -13,9 +13,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
-import signal
 import tempfile
-import time
 import unittest
 
 import _loader  # noqa: F401
@@ -25,7 +23,7 @@ from nginx_linux_mountinfo_collector import read_host_mountinfo
 
 
 _RUN = os.environ.get("NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION") == "1"
-_LINUX = sys_platform_linux = platform.system() == "Linux"
+_LINUX = platform.system() == "Linux"
 _SUPPORTED = (
     _LINUX
     and hasattr(os, "pidfd_open")
@@ -46,7 +44,7 @@ def _mountinfo_entries(text: str):
             raise ValueError("malformed mountinfo separator in integration snapshot")
         mount_id = int(fields[0])
         mountpoint = fields[4]
-        for encoded, decoded in ((r"\\040", " "), (r"\\011", "\t"), (r"\\012", "\n"), (r"\\134", "\\")):
+        for encoded, decoded in ((r"\040", " "), (r"\011", "\t"), (r"\012", "\n"), (r"\134", "\\")):
             mountpoint = mountpoint.replace(encoded, decoded)
         entries.append((mount_id, mountpoint))
     return entries
@@ -111,7 +109,7 @@ def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: 
 
         if unshare(CLONE_NEWNS) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP unshare: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP unshare: errno={error}\n".encode())
             os._exit(0)
         if mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
             error = ctypes.get_errno()
@@ -122,7 +120,7 @@ def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: 
             os.write(ready_fd, f"SKIP bind-mount: errno={error}\\n".encode())
             os._exit(0)
 
-        os.write(ready_fd, b"READY\\n")
+        os.write(ready_fd, b"READY\n")
         os.read(release_fd, 1)
         os._exit(0)
     except BaseException as exc:
@@ -141,7 +139,7 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             os.mkdir(source)
             os.mkdir(target)
             with open(os.path.join(source, "probe.txt"), "wb") as stream:
-                stream.write(b"mount namespace provenance probe\\n")
+                stream.write(b"mount namespace provenance probe\n")
 
             ready_read, ready_write = os.pipe()
             release_read, release_write = os.pipe()
