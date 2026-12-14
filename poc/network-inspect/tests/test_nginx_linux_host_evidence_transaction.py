@@ -334,7 +334,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         result, session, _, _ = _run(session=session)
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)
-        self.assertTrue(any("container mountinfo snapshot sample 1" in item for item in result.diagnostics))
+        self.assertTrue(any("container mountinfo snapshot 1" in item for item in result.diagnostics))
         self.assertTrue(session.closed)
 
 if __name__ == "__main__":
