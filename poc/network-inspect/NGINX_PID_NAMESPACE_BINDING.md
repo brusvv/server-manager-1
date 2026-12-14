@@ -62,7 +62,7 @@ Any failed request, malformed field, identity drift, PID drift, mount-list drift
 
 `/proc/<pid>/status` exposes `NSpid` and `NStgid` namespace hierarchies. These fields can help explain a mismatch and can support future explicitly designed namespace translation. They must not be used as an automatic fallback in this milestone:
 
-- a parsed list does not by itself prove that the configured procfs instance uses the expected namespace;
+- the target process's parsed list does not by itself authorize selecting one of its PIDs;
 - the daemon's and collector's namespace ancestry must be established, not guessed from list length;
 - a fallback from a failed direct PID binding would weaken the fail-closed boundary.
 
@@ -70,7 +70,7 @@ Until a separate mapping contract is reviewed and tested, namespace inequality m
 
 ## Consequences for the implementation sequence
 
-1. Add a pure/testable procfs-view identity probe and Linux tests for matching and mismatching `/proc/self` mappings.
+1. Add a pure/testable procfs-view identity probe and Linux tests for matching and mismatching `/proc/self` mappings. The probe must require a single-value self `NSpid` record, compare the namespace-object identity through `self/ns/pid` and the numeric self PID path, and recheck self identity after sampling.
 2. Extend the Engine peer process snapshot with PID namespace identity and require it to match the collector before the Engine session can be used for host-side PID resolution.
 3. Extend the same-session inspect result with validated `State.Running` and `State.Pid`, plus a re-inspect method that compares ID, state, PID, and mounts.
 4. Only then connect the inspect PID to `open_process_root_handle()` from PR #46.
