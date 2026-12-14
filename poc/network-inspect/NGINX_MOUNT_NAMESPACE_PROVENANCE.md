@@ -1,0 +1,73 @@
+# Mount-namespace provenance for host-side container descriptors
+
+**Status:** design/research decision record, stacked after PR #53. No collector behavior is changed by this document. The PR #53 same-namespace equality gate remains mandatory until the experiment below is implemented and passes.
+
+## Problem
+
+PR #53 binds ordinary `mnt_id` values read from the collector's `/proc/self/fdinfo/<fd>` to an Engine `/proc/<pid>/mountinfo` snapshot only after requiring exact equality of the collector and target-container mount-namespace identities.
+
+That is safe but rejects the ordinary deployment shape where a host-side collector and a Docker container have distinct mount namespaces. It must not be fixed by dropping the equality check and comparing numbers from unrelated snapshots.
+
+## Existing primitives
+
+The repository already has the pieces for a possible namespace-local route:
+
+- `ProcessRootHandle` retains a pidfd, a pinned `/proc/<pid>` directory FD, a mount-namespace FD/identity, and the target process root FD.
+- `collect_container_path_from_root()` opens components beneath that pinned root using `openat2` and retains exact descriptors while reading metadata and mount IDs.
+- `VerifiedEngineSession` is bound to one peer-verified local Engine connection, has a fixed read-only mountinfo operation, and re-inspects the container identity.
+- `parse_mountinfo_text()` parses bounded Linux mountinfo records.
+- `read_host_mountinfo_snapshot()` is specifically for the collector's own namespace; it is not a substitute for target-process mountinfo.
+
+The pinned `proc_fd` is the key additional capability: a future collector can attempt to read the fixed `mountinfo` entry relative to that already-open procfs process directory, rather than reading `/proc/self/mountinfo`.
+
+## Candidate design — not yet accepted
+
+1. Keep the existing pidfd, process start-time, root-FD, namespace-FD, and same-session Engine inspect checks.
+2. Acquire a bounded target-process mountinfo snapshot through the pinned `proc_fd` (fixed relative name `mountinfo`; no caller-supplied path). Sample the pinned namespace identity before and after the read.
+3. Independently acquire the Engine exec mountinfo snapshot through the existing fixed operation on the same retained Engine session.
+4. Require the target process namespace identity and Engine exec namespace identity to match exactly. Preserve the existing process/container revalidation around the complete transaction.
+5. Parse both snapshots independently. Compare their namespace-local mount records under an explicitly defined equivalence contract; do not assume path strings are interchangeable if process roots differ.
+6. Test whether the ordinary `mnt_id` obtained from each collector-owned descriptor opened through the pinned `/proc/<pid>/root` resolves in the target process's mountinfo snapshot. Do not compare it to collector `/proc/self/mountinfo` unless the descriptor is independently proven to belong to the collector namespace.
+7. Keep `STATX_MNT_ID_UNIQUE` descriptor-local. Never compare it numerically with ordinary mount IDs or with another namespace's unique IDs.
+8. If the descriptor ID cannot be resolved uniquely in the target snapshot, either snapshot is unstable, process/Engine identities drift, or the mount record cannot be correlated, return `INDETERMINATE` and block.
+
+This is a candidate only. Linux documentation describes `mnt_id` as the ID of the mount containing the opened file and points to mountinfo for the corresponding mount record, but it does not, by itself, prove the exact cross-process behavior needed here: a collector-owned FD opened through another process's `/proc/<pid>/root` magic link, then correlated against that target process's mountinfo. That behavior must be demonstrated on supported kernels before the PR #53 gate is changed.
+
+## Required experiment before implementation
+
+Add an opt-in Linux integration test (not a unit-test mock) using a disposable child process in a distinct private mount namespace:
+
+- Create a private mount namespace and a nested bind mount with a distinct mount ID.
+- Keep the child alive and pin it with the existing pidfd/process-root handle.
+- From the collector namespace, open a descriptor beneath the child's `/proc/<pid>/root` using the same no-follow traversal rules.
+- Read that exact descriptor's `/proc/self/fdinfo/<fd>` ordinary `mnt_id`.
+- Read `/proc/<pid>/mountinfo` through the pinned proc directory FD and independently read mountinfo from a helper process known to share the child's namespace.
+- Prove whether the descriptor's ordinary mount ID resolves to exactly one record in the target namespace snapshot, and whether it is absent or different in the collector namespace snapshot.
+- Repeat with a nested bind mount, a path on the root filesystem, a process root change (where feasible), process exit, PID replacement, and namespace drift.
+- Record kernel release, architecture, mount propagation mode, and test prerequisites. Skip explicitly when required Linux capabilities are unavailable; never convert a skipped integration test into a pass claim.
+- Run the same experiment on each supported kernel family before broadening support.
+
+The test must use real mount namespaces and mounts. A mocked `fdinfo` string or synthetic mountinfo fixture cannot establish this kernel/VFS behavior.
+
+## Decision gate
+
+Until the integration experiment demonstrates the required relationship:
+
+- PR #53 remains the accepted conservative contract.
+- No equality check is removed or weakened.
+- No mount IDs are compared across namespaces.
+- No path/source string inference is substituted for mount-ID provenance.
+- No Runtime Preflight or `SAFE_TO_CONSIDER` behavior changes.
+- No installer, Compose, VPS, host, or production actions are permitted by this research stage.
+
+If the experiment does not establish a stable target-namespace mapping, the fallback is to keep the strict PR #53 gate and document the narrower supported profile. A namespace switch (`setns`) on the collector thread is not proposed as a fallback.
+
+## References
+
+- Linux kernel procfs documentation: `/proc/<pid>/mountinfo` describes mount IDs in a process's mount view, and `/proc/<pid>/fdinfo/<fd>` describes the mount ID of the mount containing that file and points to mountinfo: https://docs.kernel.org/filesystems/proc.html
+- Linux man-pages, `proc_pid_fdinfo(5)`: https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html
+- Existing repository design: `NGINX_CONTAINER_HOSTSIDE_STATX.md`, `NGINX_CONTAINER_ROOT_BINDING.md`, `NGINX_CONTAINER_ROOT_PATH_TRAVERSAL.md`, and `NGINX_CONTAINER_MOUNTINFO_BINDING.md`.
+
+## Scope
+
+Read-only research contract only. No code path, protocol, evidence envelope, Runtime Preflight, `SAFE_TO_CONSIDER`, installer/Compose behavior, backup, reload, rollback, VPS, or production state is modified.
