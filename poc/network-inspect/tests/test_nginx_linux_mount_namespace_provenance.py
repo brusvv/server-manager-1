@@ -113,11 +113,11 @@ def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: 
             os._exit(0)
         if mount(None, b"/", None, MS_REC | MS_PRIVATE, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP make-private: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP make-private: errno={error}\n".encode())
             os._exit(0)
         if mount(os.fsencode(source), os.fsencode(target), None, MS_BIND | MS_REC, None) != 0:
             error = ctypes.get_errno()
-            os.write(ready_fd, f"SKIP bind-mount: errno={error}\\n".encode())
+            os.write(ready_fd, f"SKIP bind-mount: errno={error}\n".encode())
             os._exit(0)
 
         os.write(ready_fd, b"READY\n")
@@ -125,7 +125,7 @@ def _child_mount_namespace(source: str, target: str, ready_fd: int, release_fd: 
         os._exit(0)
     except BaseException as exc:
         try:
-            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\\n".encode())
+            os.write(ready_fd, f"ERROR {type(exc).__name__}: {exc}\n".encode())
         finally:
             os._exit(2)
 
