@@ -11,6 +11,7 @@
 3. Successful `nginx -T` command result (exit code zero and non-empty stdout).
 4. Strict `nginx -T` topology inspection: exactly one top-level `stream {}`, one literal include directly inside it, and one target source marker.
 5. The include directive must be declared by the exact expected root configuration file.
+6. A valid container-side filesystem inspection must cover the exact expected runtime include path; missing, invalid, or mismatched-path evidence blocks preflight.
 
 The function aggregates independent failures and returns either:
 
@@ -29,7 +30,7 @@ The `nginx -T` output must be captured without truncation. A zero exit code and 
 
 - No Docker Engine API/socket integration or command execution.
 - No container lifecycle/freshness/provenance verification beyond comparing supplied ID strings.
-- No filesystem existence, type, ownership, permissions, symlink, or parent-directory checks.
+- Host-side filesystem evidence and host/container inode correlation are not checked by this stage. Container-side type, ownership, permissions, symlink, and parent-directory checks are required through the GNU-stat collector.
 - No detection of mount overlays/shadowing beyond the existing exact mapping validator's ambiguity rules.
 - No proof that the NGINX master process whose output was supplied is the process serving traffic.
 - No full NGINX grammar validation; this is not a replacement for `nginx -t`.
@@ -38,6 +39,12 @@ The `nginx -T` output must be captured without truncation. A zero exit code and 
 
 This is a read-only evidence aggregation contract, not a deployment adapter or an apply gate.
 
+
+## Container filesystem gate
+
+The Docker adapter now collects the runtime include path before and after `nginx -T`. Each collection requires two identical GNU-stat component walks. A symlink or non-directory parent stops traversal immediately; metadata changes across the `nginx -T` window block the result. The pure preflight function independently requires a valid `FilesystemInspection` for the exact expected runtime path, so callers cannot omit this evidence and still receive `SAFE_TO_CONSIDER`.
+
+This still does not prove that the local host-side path is the same inode as the container-side path. Docker daemon locality/provenance is not established, so no host/container inode equality claim is made.
 
 ## Candidate collision gate
 
