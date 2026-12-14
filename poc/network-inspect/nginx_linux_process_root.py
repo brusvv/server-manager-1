@@ -31,7 +31,7 @@ def _pidfd_is_alive(pidfd: int) -> bool:
     return not bool(poller.poll(0))
 
 
-def _read_start_time(proc_fd: int, *, os_api: Any) -> int:
+def _read_start_time(proc_fd: int, *, expected_pid: int, os_api: Any) -> int:
     descriptor = os_api.open(
         "stat", os_api.O_RDONLY | os_api.O_CLOEXEC | os_api.O_NOFOLLOW,
         dir_fd=proc_fd,
@@ -45,8 +45,8 @@ def _read_start_time(proc_fd: int, *, os_api: Any) -> int:
     try:
         content = payload.decode("ascii")
         pid_text, separator, _tail = content.partition(" ")
-        if not separator or not pid_text.isdigit() or int(pid_text) <= 0:
-            raise ValueError("invalid procfs PID field")
+        if not separator or not pid_text.isdigit() or int(pid_text) != expected_pid:
+            raise ValueError("procfs PID does not match the pinned target PID")
         return _parse_proc_stat_start_time(content)
     except (UnicodeDecodeError, ValueError) as exc:
         raise ProcessRootError("procfs stat record is malformed") from exc
@@ -119,7 +119,7 @@ class ProcessRootHandle:
         try:
             if not self.pidfd_alive_fn(self.pidfd):
                 raise ProcessRootError("target process exited while evidence was collected")
-            start_time = _read_start_time(self.proc_fd, os_api=self.os_api)
+            start_time = _read_start_time(self.proc_fd, expected_pid=self.pid, os_api=self.os_api)
             if start_time != self.start_time_ticks:
                 raise ProcessRootError("target process start-time identity changed")
             namespace_fd, namespace_identity = _open_namespace_fd(
@@ -191,6 +191,7 @@ def open_process_root_handle(
         raise ProcessRootError("platform lacks required Linux descriptor flags")
 
     pidfd = proc_fd = namespace_fd = root_fd = None
+    success = False
     try:
         pidfd = opener(pid, 0)
         if isinstance(pidfd, bool) or not isinstance(pidfd, int) or pidfd < 0:
@@ -205,7 +206,7 @@ def open_process_root_handle(
         )
         if not pidfd_alive_fn(pidfd):
             raise ProcessRootError("target process exited while opening its procfs directory")
-        start_before = _read_start_time(proc_fd, os_api=os_api)
+        start_before = _read_start_time(proc_fd, expected_pid=pid, os_api=os_api)
         namespace_fd, namespace_identity = _open_namespace_fd(proc_fd, os_api=os_api)
         root_fd, root_identity = _open_root_fd(proc_fd, os_api=os_api)
         start_after = _read_start_time(proc_fd, os_api=os_api)
@@ -221,6 +222,7 @@ def open_process_root_handle(
             os_api=os_api, pidfd_alive_fn=pidfd_alive_fn,
         )
         handle.revalidate()
+        success = True
         return handle
     except ProcessRootError:
         raise
@@ -230,7 +232,7 @@ def open_process_root_handle(
         ) from exc
     finally:
         # Ownership transfers only after the fully revalidated handle exists.
-        if 'handle' not in locals() or handle.closed:
+        if not success:
             for descriptor in (root_fd, namespace_fd, proc_fd, pidfd):
                 if descriptor is not None:
                     try:
