@@ -53,6 +53,12 @@ class BindMountEvidence:
 
 
 @dataclass(frozen=True)
+class MountNamespaceIdentity:
+    device: int
+    inode: int
+
+
+@dataclass(frozen=True)
 class HostEvidenceEnvelope:
     protocol_version: int
     collection_id: str
@@ -71,6 +77,8 @@ class HostEvidenceEnvelope:
     container_filesystem_samples: tuple[FilesystemInspection, ...]
     host_filesystem_profiles: tuple[FilesystemProfile, ...]
     container_filesystem_profiles: tuple[FilesystemProfile, ...]
+    host_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
+    container_mount_namespace_samples: tuple[MountNamespaceIdentity, ...]
     collection_started_monotonic_ns: int
     collection_finished_monotonic_ns: int
 
@@ -137,10 +145,10 @@ def validate_host_evidence_envelope(
     if not isinstance(envelope, HostEvidenceEnvelope):
         return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
 
-    if request.protocol_version != 3 or isinstance(request.protocol_version, bool):
-        errors.append("request protocol_version must be integer 3")
-    if envelope.protocol_version != 3 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 3")
+    if request.protocol_version != 4 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 4")
+    if envelope.protocol_version != 4 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 4")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
@@ -312,6 +320,16 @@ def validate_host_evidence_envelope(
             errors.append(
                 f"repeated identity evidence could not be validated ({type(exc).__name__})"
             )
+
+    for label, samples in (("host_mount_namespace_samples", envelope.host_mount_namespace_samples), ("container_mount_namespace_samples", envelope.container_mount_namespace_samples)):
+        if not isinstance(samples, tuple) or len(samples) != 2:
+            errors.append(f"{label} must contain exactly two immutable samples")
+            continue
+        if any(not isinstance(item, MountNamespaceIdentity) or not _nonnegative_int(item.device) or not _positive_int(item.inode) for item in samples):
+            errors.append(f"{label} must contain two valid namespace identities")
+            continue
+        if samples[0] != samples[1]:
+            errors.append(f"{label} changed between observations")
 
     profile_gate = compare_repeated_filesystem_profiles(
         host_profiles=envelope.host_filesystem_profiles,

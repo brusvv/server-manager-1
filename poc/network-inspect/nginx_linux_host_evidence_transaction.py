@@ -22,6 +22,7 @@ from nginx_host_evidence import (
     HostEvidenceEnvelope,
     HostEvidenceRequest,
     HostEvidenceValidation,
+    MountNamespaceIdentity,
     validate_host_evidence_envelope,
 )
 from nginx_linux_engine_filesystem import (
@@ -47,6 +48,17 @@ from nginx_repeated_filesystem_profile_gate import (
     compare_repeated_filesystem_profiles,
 )
 from nginx_linux_mountinfo_collector import read_host_mountinfo
+import os
+import re
+
+
+def read_host_mount_namespace_identity() -> MountNamespaceIdentity:
+    """Read the current host mount namespace object identity via /proc."""
+    metadata = os.stat("/proc/self/ns/mnt")
+    if (isinstance(metadata.st_dev, bool) or not isinstance(metadata.st_dev, int) or metadata.st_dev < 0
+            or isinstance(metadata.st_ino, bool) or not isinstance(metadata.st_ino, int) or metadata.st_ino <= 0):
+        raise OSError("host mount namespace stat returned an invalid identity")
+    return MountNamespaceIdentity(metadata.st_dev, metadata.st_ino)
 
 
 @dataclass(frozen=True)
@@ -80,6 +92,7 @@ def collect_local_host_evidence_transaction(
     session_kwargs: dict[str, Any] | None = None,
     host_collector: Callable[..., FilesystemCollectionResult] = collect_path_evidence,
     host_mountinfo_reader: Callable[[], str] = read_host_mountinfo,
+    host_mount_namespace_reader: Callable[[], MountNamespaceIdentity] = read_host_mount_namespace_identity,
 ) -> HostEvidenceTransactionResult:
     """Collect container and host metadata while one verified Engine session stays open.
 
@@ -103,6 +116,8 @@ def collect_local_host_evidence_transaction(
     host_samples: list[Any] = []
     host_profiles: list[FilesystemProfile] = []
     container_profiles: list[FilesystemProfile] = []
+    host_namespace_samples: list[MountNamespaceIdentity] = []
+    container_namespace_samples: list[MountNamespaceIdentity] = []
     binding: EngineMountBindingResult | None = None
     repeated_gate: RepeatedIdentityGateResult | None = None
     profile_gate: FilesystemProfileGateResult | None = None
@@ -150,6 +165,21 @@ def collect_local_host_evidence_transaction(
                 diagnostics.append("Engine/container provenance changed between container samples")
                 break
             container_samples.append(container_result.inspection)
+
+            namespace_result = session.run_mount_namespace_identity()
+            if not isinstance(namespace_result, EngineExecResult) or not namespace_result.valid:
+                diagnostics.append(f"container mount namespace sample {sample_index + 1} failed closed")
+                break
+            try:
+                namespace_text = namespace_result.stdout.decode("ascii")
+                match = re.fullmatch(r"([0-9]+) ([0-9]+)\n?", namespace_text)
+                if match is None:
+                    raise ValueError("malformed namespace stat output")
+                container_namespace_samples.append(MountNamespaceIdentity(int(match.group(1)), int(match.group(2))))
+                host_namespace_samples.append(host_mount_namespace_reader())
+            except (UnicodeDecodeError, ValueError, OSError, TypeError) as exc:
+                diagnostics.append(f"mount namespace sample {sample_index + 1} failed closed ({type(exc).__name__})")
+                break
 
             try:
                 mountinfo_result = session.run_mountinfo()
@@ -235,6 +265,12 @@ def collect_local_host_evidence_transaction(
                 inspect_filesystem_profile(binding.binding.mapping.host_path, host_mountinfo)
             )
 
+        if not diagnostics and len(host_namespace_samples) == 2 and len(container_namespace_samples) == 2:
+            if host_namespace_samples[0] != host_namespace_samples[1]:
+                diagnostics.append("host mount namespace identity changed between observations")
+            if container_namespace_samples[0] != container_namespace_samples[1]:
+                diagnostics.append("container mount namespace identity changed between observations")
+
         if (
             not diagnostics and binding is not None and binding.binding is not None
             and len(container_samples) == 2 and len(host_samples) == 2
@@ -275,6 +311,7 @@ def collect_local_host_evidence_transaction(
         or repeated_gate is None or repeated_gate.status != "MATCHED"
         or profile_gate is None or profile_gate.status != "SUPPORTED"
         or len(host_profiles) != 2 or len(container_profiles) != 2
+        or len(host_namespace_samples) != 2 or len(container_namespace_samples) != 2
     ):
         return HostEvidenceTransactionResult(
             False, None, None, None, engine_result, binding, tuple(diagnostics),
@@ -285,7 +322,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=3,
+        protocol_version=4,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -295,7 +332,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=3,
+        protocol_version=4,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
@@ -317,6 +354,8 @@ def collect_local_host_evidence_transaction(
         container_filesystem_samples=tuple(container_samples),
         host_filesystem_profiles=tuple(host_profiles),
         container_filesystem_profiles=tuple(container_profiles),
+        host_mount_namespace_samples=tuple(host_namespace_samples),
+        container_mount_namespace_samples=tuple(container_namespace_samples),
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )

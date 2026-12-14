@@ -14,7 +14,8 @@
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version 3;
+- strict record types and protocol version 4;
+- two stable mount-namespace identity samples per side; host and container identities need not differ;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
 - full lowercase 64-character container ID;
@@ -46,9 +47,9 @@ The nonce is a request/response binding field here, not an authentication mechan
 
 The unit tests cover valid evidence; mismatched nonce, collection ID, host ID, socket, container ID, mount type and mount-derived path; invalid filesystem inspection; OverlayFS and cross-device profile rejection; mount-profile drift; repeated host/container identity drift; malformed peer metadata; protocol version; and reversed collection timestamps.
 
-## Profile evidence and protocol version 3
+## Profile, identity, and namespace evidence — protocol version 4
 
-Protocol version 3 carries two resolved filesystem profiles for the host and two for the container, plus two independent host and two independent container filesystem identity observations. The validator independently reruns both pure gates against the envelope's exact host/runtime paths: the repeated profile gate and the four-pair repeated identity gate. The primary inspection fields must equal sample zero; the validator does not trust a caller-provided gate status. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Any mismatching or indeterminate repeated identity comparison also invalidates it. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
+Protocol version 4 carries two resolved filesystem profiles for the host and two for the container, two independent host and two independent container filesystem identity observations, and two mount-namespace object identity observations per side (`st_dev`, `st_ino`). The validator independently reruns both pure gates against the envelope's exact host/runtime paths: the repeated profile gate and the four-pair repeated identity gate. The primary inspection fields must equal sample zero; the validator does not trust a caller-provided gate status. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Any mismatching or indeterminate repeated identity comparison also invalidates it. Raw mountinfo text is not embedded; the envelope carries the resolved immutable profile records.
 
 ## Next stages
 

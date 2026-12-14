@@ -7,7 +7,7 @@ import unittest
 import _loader  # noqa: F401
 from nginx_filesystem_inspector import inspect_path_evidence
 from nginx_filesystem_collector import FilesystemCollectionResult
-from nginx_host_evidence import EnginePeerIdentity
+from nginx_host_evidence import EnginePeerIdentity, MountNamespaceIdentity
 from nginx_linux_engine_api import EngineAPIResult, EngineMount
 from nginx_linux_engine_session import EngineExecResult, EngineSessionOpenResult
 from nginx_linux_host_evidence_transaction import collect_local_host_evidence_transaction
@@ -61,6 +61,7 @@ class FakeSession:
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
+        self.namespace_results = [b"8 4026531840\n", b"8 4026531840\n"]
         self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n", "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"]
 
     def run_stat_version(self):
@@ -71,6 +72,9 @@ class FakeSession:
         if not self.path_results:
             return EngineExecResult(False, 1, b"", b"", ("fixture exhausted",))
         return self.path_results.pop(0)
+
+    def run_mount_namespace_identity(self):
+        return EngineExecResult(True, 0, self.namespace_results.pop(0), b"", ())
 
     def run_mountinfo(self):
         if not self.mountinfo_results:
@@ -83,7 +87,7 @@ class FakeSession:
 
 
 def _run(*, session=None, open_valid=True, host_result=None, host_results=None, host_exception=False,
-         host_mountinfos=None, container_mountinfos=None,
+         host_mountinfos=None, container_mountinfos=None, host_namespace_samples=None,
          expected_host_path=HOST_PATH, expected_host_id="local-host",
          container_id=CONTAINER_ID):
     session = session or FakeSession()
@@ -92,6 +96,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
     opener_calls = []
     host_calls = []
     host_mountinfo_calls = []
+    namespace_calls = []
     def opener(socket_path, requested_container_id, **kwargs):
         opener_calls.append((socket_path, requested_container_id))
         return EngineSessionOpenResult(
@@ -108,6 +113,11 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         return host_result if host_result is not None else FilesystemCollectionResult(
             True, _inspection(path), ()
         )
+    def host_mount_namespace_reader():
+        index = len(namespace_calls)
+        namespace_calls.append(index)
+        values = host_namespace_samples or [MountNamespaceIdentity(8, 4026531840)] * 2
+        return values[index]
     def host_mountinfo_reader():
         payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else host_mountinfos[len(host_mountinfo_calls)]
         host_mountinfo_calls.append(payload)
@@ -121,6 +131,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         session_opener=opener,
         host_collector=host_collector,
         host_mountinfo_reader=host_mountinfo_reader,
+        host_mount_namespace_reader=host_mount_namespace_reader,
     )
     return result, session, opener_calls, host_calls
 
@@ -255,8 +266,15 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertIsNone(result.envelope)
         self.assertTrue(session.closed)
 
+    def test_namespace_identity_drift_blocks_envelope(self):
+        values = [MountNamespaceIdentity(8, 4026531840), MountNamespaceIdentity(8, 4026531841)]
+        result, session, _, _ = _run(host_namespace_samples=values)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("host mount namespace identity changed" in x for x in result.diagnostics))
+
     def test_overlay_container_profile_blocks_envelope(self):
-        overlay = "1 0 0:42 / / rw - overlay overlay rw\\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"
+        overlay = "1 0 0:42 / / rw - overlay overlay rw\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"
         result, session, _, _ = _run(container_mountinfos=[overlay, overlay])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "INDETERMINATE")
@@ -265,7 +283,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_host_mountinfo_device_drift_blocks_envelope(self):
         first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n"
-        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n36 1 8:2 / /opt/nginx rw - ext4 /dev/vdb1 rw"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:2 / /opt/nginx rw - ext4 /dev/vdb1 rw"
         result, session, _, _ = _run(host_mountinfos=[first, second])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")
@@ -274,7 +292,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
 
     def test_container_mountinfo_drift_blocks_envelope(self):
         first = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"
-        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw"
+        second = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n42 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw"
         result, session, _, _ = _run(container_mountinfos=[first, second])
         self.assertFalse(result.valid)
         self.assertEqual(result.filesystem_profile_gate.status, "MISMATCHED")

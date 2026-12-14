@@ -10,6 +10,7 @@ from nginx_linux_filesystem_profile import inspect_filesystem_profile
 from nginx_host_evidence import (
     BindMountEvidence,
     EnginePeerIdentity,
+    MountNamespaceIdentity,
     HostEvidenceEnvelope,
     HostEvidenceRequest,
     validate_host_evidence_envelope,
@@ -49,7 +50,7 @@ def _filesystem(path, inode_delta=0):
 
 def _request(**changes):
     values = {
-        "protocol_version": 3,
+        "protocol_version": 4,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "expected_host_id": HOST_ID,
@@ -64,7 +65,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 3,
+        "protocol_version": 4,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,
@@ -92,6 +93,8 @@ def _envelope(**changes):
         "container_filesystem_samples": (_filesystem(RUNTIME_PATH), _filesystem(RUNTIME_PATH)),
         "host_filesystem_profiles": (_profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
         "container_filesystem_profiles": (_profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
+        "host_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
+        "container_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 2,
         "collection_started_monotonic_ns": 100,
         "collection_finished_monotonic_ns": 200,
     }
@@ -225,6 +228,12 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("engine_id must be a non-empty string", result.diagnostics)
 
+
+    def test_namespace_identity_drift_is_rejected(self):
+        values = (MountNamespaceIdentity(8, 4026531840), MountNamespaceIdentity(8, 4026531842))
+        result = validate_host_evidence_envelope(_request(), _envelope(host_mount_namespace_samples=values))
+        self.assertFalse(result.valid)
+        self.assertIn("host_mount_namespace_samples changed between observations", result.diagnostics)
 
     def test_overlay_profile_evidence_is_rejected(self):
         overlay = _profile(RUNTIME_PATH, "41 1 0:42 / /etc/nginx/server-manager rw - overlay overlay rw")
