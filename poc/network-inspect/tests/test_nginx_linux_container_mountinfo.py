@@ -192,6 +192,45 @@ class TestContainerMountInfoBinding(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIn("another container", result.diagnostics[0])
 
+    def test_preserves_boundary_when_only_unique_mount_id_changes(self):
+        self.collection.mount_ids = (1, 1)
+        self.collection.unique_mount_ids = (1001, 1042)
+        self.collection.mount_boundaries = (
+            SimpleNamespace(
+                parent_path="/",
+                component_path="/etc/nginx",
+                parent_mount_id=1,
+                component_mount_id=1,
+            ),
+        )
+        result = bind_container_mountinfo(
+            container_root=self.root,
+            collection=self.collection,
+            os_api=FakeOS(),
+        )
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(
+            result.binding.mount_boundaries,
+            (("/", "/etc/nginx", 1, 1),),
+        )
+
+    def test_rejects_boundary_not_supported_by_adjacent_observations(self):
+        self.collection.mount_boundaries = (
+            SimpleNamespace(
+                parent_path="/",
+                component_path="/etc/nginx",
+                parent_mount_id=1,
+                component_mount_id=999,
+            ),
+        )
+        result = bind_container_mountinfo(
+            container_root=self.root,
+            collection=self.collection,
+            os_api=FakeOS(),
+        )
+        self.assertFalse(result.valid)
+        self.assertIn("boundary records do not match", result.diagnostics[0])
+
     def test_rejects_unaligned_mount_id_arrays(self):
         self.collection.unique_mount_ids = (1001,)
         result = bind_container_mountinfo(
