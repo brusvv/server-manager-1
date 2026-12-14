@@ -66,7 +66,7 @@ def _request(**changes):
 
 def _envelope(**changes):
     values = {
-        "protocol_version": 6,
+        "protocol_version": 7,
         "collection_id": COLLECTION,
         "nonce": NONCE,
         "host_id": HOST_ID,

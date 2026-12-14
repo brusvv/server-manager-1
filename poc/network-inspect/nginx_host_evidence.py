@@ -160,7 +160,7 @@ def validate_host_evidence_envelope(
     if request.protocol_version != 7 or isinstance(request.protocol_version, bool):
         errors.append("request protocol_version must be integer 7")
     if envelope.protocol_version != 7 or isinstance(envelope.protocol_version, bool):
-        errors.append("envelope protocol_version must be integer 6")
+        errors.append("envelope protocol_version must be integer 7")
 
     if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
         errors.append("request collection_id must be a canonical lowercase UUID")
