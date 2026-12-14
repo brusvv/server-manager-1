@@ -89,10 +89,15 @@ def _collect_once(
     observations: list[dict[str, Any]] = []
     for component_path in _path_chain(path):
         result = session.run_stat_path(component_path)
-        if not isinstance(result, EngineExecResult) or not result.valid:
+        if (
+            not isinstance(result, EngineExecResult)
+            or not result.valid
+            or result.exit_code != 0
+            or bool(result.stderr)
+        ):
             diagnostics = (
-                result.diagnostics if isinstance(result, EngineExecResult)
-                else ("Engine stat operation returned an invalid result type",)
+                result.diagnostics if isinstance(result, EngineExecResult) and result.diagnostics
+                else ("Engine stat operation did not complete cleanly with exit code zero and empty stderr",)
             )
             return None, tuple(
                 f"container filesystem: {item}" for item in diagnostics
@@ -143,9 +148,15 @@ def collect_container_path_over_engine_session(
             False, None, container_id if isinstance(container_id, str) else None,
             None, ("path must be a normalized absolute non-root POSIX path without control characters",),
         )
-    opened = session_opener(
-        socket_path, container_id, **(session_kwargs or {})
-    )
+    try:
+        opened = session_opener(
+            socket_path, container_id, **(session_kwargs or {})
+        )
+    except Exception as exc:
+        return EngineFilesystemCollectionResult(
+            False, None, container_id if isinstance(container_id, str) else None,
+            None, (f"Engine session opener failed closed ({type(exc).__name__})",),
+        )
     if not isinstance(opened, EngineSessionOpenResult) or not opened.valid or opened.session is None:
         diagnostics = (
             opened.diagnostics if isinstance(opened, EngineSessionOpenResult)
@@ -165,7 +176,12 @@ def collect_container_path_over_engine_session(
     diagnostics: list[str] = []
     try:
         version = session.run_stat_version()
-        if not isinstance(version, EngineExecResult) or not version.valid:
+        if (
+            not isinstance(version, EngineExecResult)
+            or not version.valid
+            or version.exit_code != 0
+            or bool(version.stderr)
+        ):
             if isinstance(version, EngineExecResult):
                 diagnostics.extend(f"GNU stat capability: {item}" for item in version.diagnostics)
             else:
