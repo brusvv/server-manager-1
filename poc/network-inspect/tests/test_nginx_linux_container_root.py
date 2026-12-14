@@ -8,11 +8,12 @@ import unittest
 import _loader  # noqa: F401
 from nginx_linux_engine_session import (
     ContainerProcessIdentity, ContainerProcessRevalidationResult, EngineExecResult,
+    VerifiedEngineSession,
 )
 from nginx_linux_container_root import open_verified_container_root
 
 
-class FakeSession:
+class FakeSession(VerifiedEngineSession):
     def __init__(self, *, mount_identity=None, reinspection_valid=True, reinspection_sequence=None):
         self.container_id = "a" * 64
         self.closed = False
@@ -72,7 +73,7 @@ class TestVerifiedContainerRoot(unittest.TestCase):
 
     def test_revalidation_closes_handle_on_mount_namespace_drift(self):
         device, inode = FakeSession._current_mount_identity()
-        session = FakeSession(reinspection_sequence=[(device, inode)] * 4 + [(device, inode + 1)] * 4)
+        session = FakeSession(reinspection_sequence=[(device, inode)] + [(device, inode + 1)] * 7)
         result = open_verified_container_root(session)
         self.assertTrue(result.valid, result.diagnostics)
         checked = result.container_root.revalidate()
