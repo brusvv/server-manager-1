@@ -123,6 +123,15 @@ class TestContainerRootTraversal(unittest.TestCase):
         self.assertIsNone(result.inspection)
         self.assertIn("symlink", result.diagnostics[0])
 
+    def test_default_mount_id_reader_accepts_keyword_only_proc_root(self):
+        result = collect_container_path_from_root(
+            container_root=self.container_root,
+            path="etc/nginx/stream.conf",
+            unique_mount_id_probe=lambda _fd: 222,
+        )
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertEqual(len(result.mount_ids), 4)
+
     def test_rejects_parent_escape_and_absolute_paths_before_openat2(self):
         calls = []
 
