@@ -63,6 +63,7 @@ class FakeSession:
         self.closed = False
         self.stat_paths = []
         self.namespace_results = [b"8 4026531840\n", b"8 4026531840\n"]
+        self.walk_namespace_results = [(8, 4026531840)] * 20
         self.mountinfo_results = ["1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n", "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx rw - ext4 /dev/vda1 rw\n"]
 
     def run_stat_version(self):
@@ -73,6 +74,14 @@ class FakeSession:
         if not self.path_results:
             return EngineExecResult(False, 1, b"", b"", ("fixture exhausted",))
         return self.path_results.pop(0)
+
+    def run_stat_path_snapshot(self, path):
+        result = self.run_stat_path(path)
+        device, inode = self.walk_namespace_results.pop(0)
+        if not result.valid:
+            return result
+        output = f"SMST1 {device} {inode}\n".encode() + result.stdout + f"SMST1-END {device} {inode}\n".encode()
+        return EngineExecResult(True, 0, output, b"", ())
 
     def run_mountinfo_snapshot(self):
         identity = self.namespace_results.pop(0).decode().strip()
@@ -120,6 +129,8 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         return host_result if host_result is not None else FilesystemCollectionResult(
             True, _inspection(path), ()
         )
+    def host_mount_namespace_reader():
+        return MountNamespaceIdentity(8, 4026531840)
     def host_mountinfo_snapshot_reader():
         index = len(namespace_calls)
         namespace_calls.append(index)
@@ -137,6 +148,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         session_opener=opener,
         host_collector=host_collector,
         host_mountinfo_snapshot_reader=host_mountinfo_snapshot_reader,
+        host_namespace_reader=host_mount_namespace_reader,
     )
     return result, session, opener_calls, host_calls
 
@@ -286,6 +298,14 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)
         self.assertTrue(any("host mount namespace identity changed" in x for x in result.diagnostics))
+
+    def test_container_path_namespace_mismatch_blocks_envelope(self):
+        session = FakeSession()
+        session.walk_namespace_results = [(8, 4026531842)] * 20
+        result, session, _, _ = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("does not match mountinfo snapshot" in item for item in result.diagnostics))
 
     def test_overlay_container_profile_blocks_envelope(self):
         overlay = "1 0 0:42 / / rw - overlay overlay rw\n41 1 0:42 / /etc/nginx rw - overlay overlay rw"

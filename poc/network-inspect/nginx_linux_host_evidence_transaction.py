@@ -50,6 +50,15 @@ from nginx_repeated_filesystem_profile_gate import (
 )
 from nginx_linux_mountinfo_collector import read_host_mountinfo_snapshot, HostMountInfoSnapshot
 import re
+import os
+
+
+def _read_host_namespace_identity() -> MountNamespaceIdentity:
+    metadata = os.stat("/proc/self/ns/mnt")
+    if (isinstance(metadata.st_dev, bool) or not isinstance(metadata.st_dev, int) or metadata.st_dev < 0
+            or isinstance(metadata.st_ino, bool) or not isinstance(metadata.st_ino, int) or metadata.st_ino <= 0):
+        raise OSError("host mount namespace identity is invalid")
+    return MountNamespaceIdentity(metadata.st_dev, metadata.st_ino)
 
 
 def _parse_container_mountinfo_snapshot(payload: bytes) -> HostMountInfoSnapshot:
@@ -105,6 +114,7 @@ def collect_local_host_evidence_transaction(
     session_kwargs: dict[str, Any] | None = None,
     host_collector: Callable[..., FilesystemCollectionResult] = collect_path_evidence,
     host_mountinfo_snapshot_reader: Callable[[], HostMountInfoSnapshot] = read_host_mountinfo_snapshot,
+    host_namespace_reader: Callable[[], MountNamespaceIdentity] = _read_host_namespace_identity,
 ) -> HostEvidenceTransactionResult:
     """Collect container and host metadata while one verified Engine session stays open.
 
@@ -132,6 +142,8 @@ def collect_local_host_evidence_transaction(
     container_namespace_samples: list[MountNamespaceIdentity] = []
     host_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
     container_mountinfo_samples: list[MountInfoSnapshotEvidence] = []
+    host_filesystem_namespace_samples: list[MountNamespaceIdentity] = []
+    container_filesystem_namespace_samples: list[MountNamespaceIdentity] = []
     binding: EngineMountBindingResult | None = None
     repeated_gate: RepeatedIdentityGateResult | None = None
     profile_gate: FilesystemProfileGateResult | None = None
@@ -178,6 +190,12 @@ def collect_local_host_evidence_transaction(
             if container_result.engine_result != engine_result:
                 diagnostics.append("Engine/container provenance changed between container samples")
                 break
+            if not isinstance(container_result.mount_namespace_samples, tuple) or len(container_result.mount_namespace_samples) != 2:
+                diagnostics.append(f"container filesystem sample {sample_index + 1} lacks two namespace-bound walks")
+                break
+            container_filesystem_namespace_samples.extend(
+                MountNamespaceIdentity(device, inode) for device, inode in container_result.mount_namespace_samples
+            )
             container_samples.append(container_result.inspection)
 
             try:
@@ -218,6 +236,7 @@ def collect_local_host_evidence_transaction(
                 diagnostics.append("Engine mount binding is unavailable for host sampling")
                 break
             try:
+                host_namespace_before = host_namespace_reader()
                 host_result = host_collector(
                     binding.binding.mapping.host_path,
                     expected_uid=expected_uid,
@@ -227,6 +246,15 @@ def collect_local_host_evidence_transaction(
             except Exception as exc:
                 diagnostics.append(f"host filesystem sample {sample_index + 1} collector failed closed ({type(exc).__name__})")
                 break
+            try:
+                host_namespace_after = host_namespace_reader()
+            except Exception as exc:
+                diagnostics.append(f"host filesystem namespace recheck failed closed ({type(exc).__name__})")
+                break
+            if host_namespace_before != host_namespace_after:
+                diagnostics.append(f"host filesystem mount namespace changed during sample {sample_index + 1}")
+                break
+            host_filesystem_namespace_samples.append(host_namespace_before)
             if (
                 not isinstance(host_result, FilesystemCollectionResult)
                 or not host_result.valid
@@ -258,6 +286,12 @@ def collect_local_host_evidence_transaction(
             host_profiles.append(inspect_filesystem_profile(binding.binding.mapping.host_path, host_snapshot.mountinfo_text))
 
         if not diagnostics and len(host_namespace_samples) == 2 and len(container_namespace_samples) == 2:
+            for index in range(2):
+                if host_filesystem_namespace_samples[index] != host_namespace_samples[index]:
+                    diagnostics.append(f"host filesystem sample {index + 1} namespace does not match mountinfo snapshot")
+                pair = container_filesystem_namespace_samples[index * 2:index * 2 + 2]
+                if len(pair) != 2 or any(item != container_namespace_samples[index] for item in pair):
+                    diagnostics.append(f"container filesystem sample {index + 1} namespace does not match mountinfo snapshot")
             if host_namespace_samples[0] != host_namespace_samples[1]:
                 diagnostics.append("host mount namespace identity changed between observations")
             if container_namespace_samples[0] != container_namespace_samples[1]:
@@ -304,6 +338,7 @@ def collect_local_host_evidence_transaction(
         or profile_gate is None or profile_gate.status != "SUPPORTED"
         or len(host_profiles) != 2 or len(container_profiles) != 2
         or len(host_namespace_samples) != 2 or len(container_namespace_samples) != 2
+        or len(host_filesystem_namespace_samples) != 2 or len(container_filesystem_namespace_samples) != 4
     ):
         return HostEvidenceTransactionResult(
             False, None, None, None, engine_result, binding, tuple(diagnostics),
@@ -314,7 +349,7 @@ def collect_local_host_evidence_transaction(
     collection_id = str(uuid.uuid4())
     nonce = secrets.token_hex(32)
     request = HostEvidenceRequest(
-        protocol_version=5,
+        protocol_version=6,
         collection_id=collection_id,
         nonce=nonce,
         expected_host_id=expected_host_id.strip(),
@@ -324,7 +359,7 @@ def collect_local_host_evidence_transaction(
         expected_runtime_include_path=binding.binding.mapping.runtime_path,
     )
     envelope = HostEvidenceEnvelope(
-        protocol_version=5,
+        protocol_version=6,
         collection_id=collection_id,
         nonce=nonce,
         host_id=expected_host_id.strip(),
@@ -350,6 +385,8 @@ def collect_local_host_evidence_transaction(
         container_mount_namespace_samples=tuple(container_namespace_samples),
         host_mountinfo_samples=tuple(host_mountinfo_samples),
         container_mountinfo_samples=tuple(container_mountinfo_samples),
+        host_filesystem_namespace_samples=tuple(host_filesystem_namespace_samples),
+        container_filesystem_namespace_samples=tuple(container_filesystem_namespace_samples),
         collection_started_monotonic_ns=started_ns,
         collection_finished_monotonic_ns=finished_ns,
     )

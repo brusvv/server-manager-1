@@ -14,7 +14,7 @@
 
 `validate_host_evidence_envelope(request, envelope)` performs deterministic, side-effect-free checks:
 
-- strict record types and protocol version 4;
+- strict record types and protocol version 6;
 - two stable mount-namespace identity samples per side; host and container identities need not differ;
 - canonical collection UUID and 64-character lowercase hexadecimal nonce;
 - exact request/response binding for host, socket, container, and both paths;
@@ -45,11 +45,11 @@ The nonce is a request/response binding field here, not an authentication mechan
 
 ## Tests
 
-The unit tests cover valid evidence; mismatched nonce, collection ID, host ID, socket, container ID, mount type and mount-derived path; invalid filesystem inspection; OverlayFS and cross-device profile rejection; mount-profile drift; repeated host/container identity drift; malformed peer metadata; protocol version; and reversed collection timestamps.
+The unit tests cover valid evidence; mismatched nonce, collection ID, host ID, socket, container ID, mount type and mount-derived path; invalid filesystem inspection; OverlayFS and cross-device profile rejection; mount-profile drift; repeated host/container identity drift; path-sample namespace mismatch; malformed peer metadata; protocol version; and reversed collection timestamps.
 
-## Profile, identity, and mountinfo provenance — protocol version 5
+## Profile, identity, mountinfo, and path provenance — protocol version 6
 
-Protocol version 4 carries two resolved filesystem profiles for the host and two for the container, two independent host and two independent container filesystem identity observations, and two mount-namespace object identity observations per side (`st_dev`, `st_ino`), each embedded with the exact bounded `mountinfo` text acquired in the same snapshot operation. The validator independently reruns both pure gates against the envelope's exact host/runtime paths: the repeated profile gate and the four-pair repeated identity gate. The primary inspection fields must equal sample zero; the validator does not trust a caller-provided gate status. Any unsupported, indeterminate, incompatible, or drifting profile set invalidates the envelope. Any mismatching or indeterminate repeated identity comparison also invalidates it. Protocol v5 embeds the bounded raw mountinfo text alongside the namespace identity for each snapshot; the pure validator recomputes the resolved profile from that exact text.
+Protocol version 6 retains the v5 mountinfo provenance records and adds filesystem-inspection namespace bindings. The host collector brackets each filesystem path walk with mount-namespace identity reads. Every container `stat` operation returns its metadata together with the shell process's namespace identity before and after the operation; all component observations and both repeated walks must remain in one namespace. The envelope carries two host filesystem namespace identities and four container filesystem namespace identities (two per repeated path walk). The validator independently requires every path-inspection identity to equal the namespace identity of its corresponding mountinfo snapshot. This binds the filesystem identity observations, profile observations, and mountinfo records to the same namespace identity, without claiming that the mount table or filesystem remained atomic during collection.
 
 ## Next stages
 
