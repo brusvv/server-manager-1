@@ -11,6 +11,7 @@ from nginx_host_evidence import EnginePeerIdentity, MountNamespaceIdentity
 from nginx_linux_engine_api import EngineAPIResult, EngineMount
 from nginx_linux_engine_session import EngineExecResult, EngineSessionOpenResult
 from nginx_linux_host_evidence_transaction import collect_local_host_evidence_transaction
+from nginx_linux_mountinfo_collector import HostMountInfoSnapshot
 
 CONTAINER_ID = "a" * 64
 RUNTIME_PATH = "/etc/nginx/stream.d/managed.conf"
@@ -73,6 +74,12 @@ class FakeSession:
             return EngineExecResult(False, 1, b"", b"", ("fixture exhausted",))
         return self.path_results.pop(0)
 
+    def run_mountinfo_snapshot(self):
+        identity = self.namespace_results.pop(0).decode().strip()
+        mountinfo = self.mountinfo_results.pop(0)
+        output = f"SMNS1 {identity}\n" + mountinfo + f"\nSMNS1-END {identity}\n"
+        return EngineExecResult(True, 0, output.encode(), b"", ())
+
     def run_mount_namespace_identity(self):
         return EngineExecResult(True, 0, self.namespace_results.pop(0), b"", ())
 
@@ -113,15 +120,14 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         return host_result if host_result is not None else FilesystemCollectionResult(
             True, _inspection(path), ()
         )
-    def host_mount_namespace_reader():
+    def host_mountinfo_snapshot_reader():
         index = len(namespace_calls)
         namespace_calls.append(index)
         values = host_namespace_samples or [MountNamespaceIdentity(8, 4026531840)] * 2
-        return values[index]
-    def host_mountinfo_reader():
-        payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else host_mountinfos[len(host_mountinfo_calls)]
+        payload = "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /opt/nginx rw - ext4 /dev/vda1 rw\n" if host_mountinfos is None else host_mountinfos[index]
         host_mountinfo_calls.append(payload)
-        return payload
+        identity = values[index]
+        return HostMountInfoSnapshot(identity.device, identity.inode, payload)
     result = collect_local_host_evidence_transaction(
         socket_path="/var/run/docker.sock",
         container_id=container_id,
@@ -130,8 +136,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         expected_runtime_path=RUNTIME_PATH,
         session_opener=opener,
         host_collector=host_collector,
-        host_mountinfo_reader=host_mountinfo_reader,
-        host_mount_namespace_reader=host_mount_namespace_reader,
+        host_mountinfo_snapshot_reader=host_mountinfo_snapshot_reader,
     )
     return result, session, opener_calls, host_calls
 
@@ -308,7 +313,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
             expected_host_id="local-host", expected_host_path=HOST_PATH,
             expected_runtime_path=RUNTIME_PATH,
             session_opener=lambda *args, **kwargs: EngineSessionOpenResult(True, session, session.engine_result, ()),
-            host_mountinfo_reader=broken_reader,
+            host_mountinfo_snapshot_reader=broken_reader,
         )
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)

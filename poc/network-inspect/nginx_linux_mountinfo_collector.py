@@ -5,10 +5,18 @@ from __future__ import annotations
 import os
 import stat
 from typing import Any
+from dataclasses import dataclass
 
 HOST_MOUNTINFO_PATH = "/proc/self/mountinfo"
 MAX_MOUNTINFO_BYTES = 256 * 1024
 _READ_CHUNK_BYTES = 8192
+
+
+@dataclass(frozen=True)
+class HostMountInfoSnapshot:
+    namespace_device: int
+    namespace_inode: int
+    mountinfo_text: str
 
 
 def read_host_mountinfo(*, os_api: Any = os) -> str:
@@ -46,3 +54,16 @@ def read_host_mountinfo(*, os_api: Any = os) -> str:
         return text
     finally:
         os_api.close(descriptor)
+
+
+def read_host_mountinfo_snapshot(*, os_api: Any = os) -> HostMountInfoSnapshot:
+    """Bind mountinfo to this process's stable mount namespace identity."""
+    before = os_api.stat("/proc/self/ns/mnt")
+    text = read_host_mountinfo(os_api=os_api)
+    after = os_api.stat("/proc/self/ns/mnt")
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        raise OSError("host mount namespace changed while acquiring mountinfo")
+    if (isinstance(before.st_dev, bool) or not isinstance(before.st_dev, int) or before.st_dev < 0
+            or isinstance(before.st_ino, bool) or not isinstance(before.st_ino, int) or before.st_ino <= 0):
+        raise OSError("host mount namespace identity is invalid")
+    return HostMountInfoSnapshot(before.st_dev, before.st_ino, text)
