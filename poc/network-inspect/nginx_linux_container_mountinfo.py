@@ -81,7 +81,8 @@ def _identity(device: object, inode: object, label: str) -> tuple[int, int]:
 def _decode_mount_field(value: str) -> str:
     output: list[str] = []
     cursor = 0
-    for match in _MOUNTINFO_ESCAPE.finditer(value):
+    matches = tuple(_MOUNTINFO_ESCAPE.finditer(value))
+    for match in matches:
         output.append(value[cursor:match.start()])
         code = int(match.group(1), 8)
         if code not in (0o040, 0o011, 0o012, 0o134):
@@ -89,9 +90,10 @@ def _decode_mount_field(value: str) -> str:
         output.append(chr(code))
         cursor = match.end()
     output.append(value[cursor:])
-    decoded = "".join(output)
-    if "\\" in decoded and re.search(r"\\[0-7]{3}", decoded):
+    remainder = _MOUNTINFO_ESCAPE.sub("", value)
+    if "\\" in remainder:
         raise ContainerMountInfoError("mountinfo contains a malformed octal escape")
+    decoded = "".join(output)
     if "\x00" in decoded or any(ord(char) < 32 and char not in "\t\n" for char in decoded):
         raise ContainerMountInfoError("mountinfo field contains a control character")
     return decoded
@@ -216,12 +218,18 @@ def bind_container_mountinfo(
             "pinned container",
         )
         if (
-            getattr(collection, "valid", None) is not True
+            getattr(session, "closed", True) is not False
+            or getattr(collection, "valid", None) is not True
             or getattr(collection, "container_id", None) != container_id
             or getattr(collection, "inspection", None) is None
         ):
-            raise ContainerMountInfoError("PR #52 collection is invalid or belongs to another container")
+            raise ContainerMountInfoError("PR #52 collection or its same-session Engine root is invalid")
         inspection = collection.inspection
+        if (
+            getattr(inspection, "valid", None) is not True
+            or getattr(collection, "path", None) != getattr(inspection, "path", None)
+        ):
+            raise ContainerMountInfoError("PR #52 path inspection is invalid or internally inconsistent")
         components = getattr(inspection, "components", None)
         mount_ids = getattr(collection, "mount_ids", None)
         unique_ids = getattr(collection, "unique_mount_ids", None)
@@ -304,6 +312,14 @@ def bind_container_mountinfo(
         revalidation = container_root.revalidate()
         if getattr(revalidation, "valid", None) is not True:
             raise ContainerMountInfoError("verified container root changed during mountinfo binding")
+        collector_namespace_final_stat = os_api.stat(proc_root + "/self/ns/mnt")
+        collector_namespace_final = _identity(
+            collector_namespace_final_stat.st_dev,
+            collector_namespace_final_stat.st_ino,
+            "collector-final",
+        )
+        if collector_namespace_final != expected_namespace:
+            raise ContainerMountInfoError("collector mount namespace changed before binding completion")
         return ContainerMountInfoBindingResult(
             True,
             ContainerMountInfoBinding(
