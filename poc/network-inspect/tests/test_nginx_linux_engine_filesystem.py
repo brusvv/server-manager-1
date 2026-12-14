@@ -42,7 +42,7 @@ class FakeSession:
         device, inode = self.namespace_results.pop(0)
         if not result.valid:
             return result
-        output = f"SMST1 {device} {inode}\n".encode() + result.stdout + f"SMST1-END {device} {inode}\n".encode()
+        output = f"SMST2 {device} {inode} {mount_id}\n".encode() + result.stdout + f"SMST2-END {device} {inode}\n".encode()
         return EngineExecResult(True, 0, output, b"", ())
 
     def close(self):

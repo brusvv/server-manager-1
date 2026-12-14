@@ -92,14 +92,14 @@ def _envelope(**changes):
         "container_filesystem_inspection": _filesystem(RUNTIME_PATH),
         "host_filesystem_samples": (_filesystem(HOST_PATH), _filesystem(HOST_PATH)),
         "container_filesystem_samples": (_filesystem(RUNTIME_PATH), _filesystem(RUNTIME_PATH)),
-        "host_filesystem_profiles": (_profile(HOST_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
-        "container_filesystem_profiles": (_profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
+        "host_filesystem_profiles": (_profile(HOST_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"), _profile(HOST_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")),
+        "container_filesystem_profiles": (_profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"), _profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")),
         "host_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_mount_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 2,
-        "host_mountinfo_before_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
-        "host_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
-        "container_mountinfo_before_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
-        "container_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
+        "host_mountinfo_before_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
+        "host_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw"),) * 2,
+        "container_mountinfo_before_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
+        "container_mountinfo_samples": (MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw"),) * 2,
         "host_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531840),) * 2,
         "container_filesystem_namespace_samples": (MountNamespaceIdentity(8, 4026531841),) * 4,
         "host_mount_id_samples": ((1, 36, 36, 36),) * 2,
@@ -245,39 +245,39 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertTrue(any("does not match its associated mountinfo namespace" in item for item in result.diagnostics))
 
     def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
-        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
         self.assertFalse(result.valid)
         self.assertTrue(any("namespace identity does not match" in item for item in result.diagnostics))
 
     def test_mountinfo_snapshot_content_must_reproduce_profile(self):
-        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
         self.assertFalse(result.valid)
         self.assertTrue(any("does not reproduce its filesystem profile" in item for item in result.diagnostics))
 
     def test_mountinfo_snapshot_namespace_mismatch_is_rejected(self):
-        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531850), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
         self.assertFalse(result.valid)
         self.assertTrue(any("namespace identity does not match" in item for item in result.diagnostics))
 
     def test_mountinfo_snapshot_content_must_reproduce_profile(self):
-        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
+        snapshot = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:2 / /srv rw - ext4 /dev/vdb1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_samples=(snapshot, snapshot)))
         self.assertFalse(result.valid)
         self.assertTrue(any("does not reproduce its filesystem profile" in item for item in result.diagnostics))
 
     def test_host_mountinfo_before_after_mismatch_is_rejected(self):
-        before = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
-        after = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "37 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        before = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n36 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        after = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531840), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n37 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_mountinfo_before_samples=(before, before), host_mountinfo_samples=(after, after)))
         self.assertFalse(result.valid)
         self.assertTrue(any("host_mountinfo sample 1 mount table changed" in item for item in result.diagnostics))
 
     def test_container_mountinfo_namespace_before_after_mismatch_is_rejected(self):
-        before = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")
-        after = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531842), "41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")
+        before = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531841), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")
+        after = MountInfoSnapshotEvidence(MountNamespaceIdentity(8, 4026531842), "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:1 / /etc/nginx/server-manager rw - ext4 /dev/vda1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(container_mountinfo_before_samples=(before, before), container_mountinfo_samples=(after, after)))
         self.assertFalse(result.valid)
         self.assertTrue(any("container_mountinfo sample 1 namespace identity changed" in item for item in result.diagnostics))
@@ -298,19 +298,19 @@ class TestHostEvidenceEnvelope(unittest.TestCase):
         self.assertIn("host_mount_namespace_samples changed between observations", result.diagnostics)
 
     def test_overlay_profile_evidence_is_rejected(self):
-        overlay = _profile(RUNTIME_PATH, "41 1 0:42 / /etc/nginx/server-manager rw - overlay overlay rw")
+        overlay = _profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 0:42 / /etc/nginx/server-manager rw - overlay overlay rw")
         result = validate_host_evidence_envelope(_request(), _envelope(container_filesystem_profiles=(overlay, overlay)))
         self.assertFalse(result.valid)
         self.assertTrue(any("OverlayFS" in item for item in result.diagnostics))
 
     def test_cross_device_profile_evidence_is_rejected(self):
-        other = _profile(RUNTIME_PATH, "41 1 8:2 / /etc/nginx/server-manager rw - ext4 /dev/vdb1 rw")
+        other = _profile(RUNTIME_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n41 1 8:2 / /etc/nginx/server-manager rw - ext4 /dev/vdb1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(container_filesystem_profiles=(other, other)))
         self.assertFalse(result.valid)
         self.assertTrue(any("major:minor" in item for item in result.diagnostics))
 
     def test_profile_mount_drift_is_rejected(self):
-        second = _profile(HOST_PATH, "37 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
+        second = _profile(HOST_PATH, "1 0 8:1 / / rw - ext4 /dev/vda1 rw\n37 1 8:1 / /srv rw - ext4 /dev/vda1 rw")
         result = validate_host_evidence_envelope(_request(), _envelope(host_filesystem_profiles=(_envelope().host_filesystem_profiles[0], second)))
         self.assertFalse(result.valid)
         self.assertTrue(any("mount identity changed" in item for item in result.diagnostics))

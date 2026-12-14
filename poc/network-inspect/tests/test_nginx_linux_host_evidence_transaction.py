@@ -129,7 +129,7 @@ def _run(*, session=None, open_valid=True, host_result=None, host_results=None, 
         if host_results is not None:
             return host_results[len(host_calls) - 1]
         return host_result if host_result is not None else FilesystemCollectionResult(
-            True, _inspection(path), ()
+            True, _inspection(path), (), (1, 1, 36, 36, 36)
         )
     def host_mount_namespace_reader():
         return MountNamespaceIdentity(8, 4026531840)
