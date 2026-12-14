@@ -245,6 +245,13 @@ class VerifiedEngineSession:
             )
         return self._run_fixed_readonly_exec(["stat", "-c", _STAT_FORMAT, "--", path], operation="GNU stat")
 
+    def run_mount_namespace_identity(self) -> EngineExecResult:
+        """Read the mount namespace object identity through fixed GNU stat."""
+        return self._run_fixed_readonly_exec(
+            ["stat", "-Lc", "%d %i", "/proc/self/ns/mnt"],
+            operation="mount namespace identity", max_output_bytes=128,
+        )
+
     def run_mountinfo(self) -> EngineExecResult:
         """Read only this container process's mount namespace mountinfo.
 
