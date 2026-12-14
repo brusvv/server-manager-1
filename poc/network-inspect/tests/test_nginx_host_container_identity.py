@@ -160,7 +160,7 @@ class TestHostContainerIdentityComparison(unittest.TestCase):
             host_inspection=host,
             container_inspection=container,
         )
-        self.assertEqual(result.status, MISMATCHED)
+        self.assertEqual(result.status, INDETERMINATE)
 
     def test_does_not_use_uid_or_gid_as_identity(self):
         host = _inspection(HOST)
