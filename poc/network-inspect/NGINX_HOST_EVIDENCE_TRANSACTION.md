@@ -4,31 +4,40 @@
 
 ## Purpose
 
-`nginx_linux_host_evidence_transaction.py` is the first in-process composition of the existing provenance stages. It keeps one peer-verified Docker Engine session open while collecting container metadata, resolving the Engine-reported bind mount, and collecting the derived host path.
+`nginx_linux_host_evidence_transaction.py` composes the local provenance stages and obtains two separate container observations and two separate host observations while one peer-verified Docker Engine session remains open.
 
 ## Transaction order
 
 1. Validate the caller-provided host identity label.
 2. Open one direct rootful Linux Docker Engine session and capture peer, Engine, container, and mount evidence.
-3. Collect the complete container runtime path through that still-open session; require GNU stat, a complete no-symlink chain, and two identical walks.
-4. Bind the exact expected host/runtime path pair to exactly one Engine-reported bind mount using the existing pure mapping validator.
-5. Collect the derived host path with the existing descriptor-relative no-follow host collector.
-6. Close the same Engine session and revalidate peer process, socket path, and connection socket identity.
-7. Only if every stage passed, create a request/envelope pair with a fresh UUID, 256-bit random nonce, and monotonic collection interval.
-8. Validate the envelope with the existing pure schema validator.
+3. Collect container sample A through the retained session. Each container collection performs its own two identical component walks.
+4. Bind the exact expected host/runtime path pair to the Engine-reported bind mount.
+5. Collect host sample A through the descriptor-relative no-follow host collector.
+6. Collect container sample B through the same retained Engine session; require the Engine/container provenance to remain equal to the initial snapshot.
+7. Collect host sample B through the no-follow host collector.
+8. Run the repeated identity gate over all four host/container cross-pairs.
+9. Close the same Engine session and revalidate peer process, socket path, and connection socket identity.
+10. Only if every stage passes, create and structurally validate the request/envelope pair.
 
-The host collector is called only with the host path derived from the verified Engine inspect result. It is not called if container collection or mount binding fails.
+The order is retained in `host_samples` and `container_samples`. A concrete mismatch, incomplete sample, collector error, provenance drift, or close-time failure blocks the transaction. The gate compares aligned `(st_dev, st_ino)` pairs; it does not prove atomicity or prevent inode reuse.
+
+## Filesystem-profile boundary
+
+The filesystem-profile parser remains a pure parser of caller-supplied mountinfo text. This transaction does **not** yet acquire host and container mountinfo. The current Engine session exposes only constrained GNU-stat operations, not mountinfo acquisition. Consequently, a repeated identity match is consistency evidence only; it is not filesystem-profile approval and must not be used to authorize an apply. A follow-up stage must add a narrowly constrained, bounded, read-only mountinfo acquisition path for both namespaces and require compatible supported profiles before any future consumer can treat the identity result as eligible.
 
 ## Host identity scope
 
-`expected_host_id` is a caller-provided label that is bound into the request and response. It is not cryptographic host attestation. This first profile assumes the orchestrator and host collector execute on the same Linux machine that owns the explicitly configured local Unix socket. Remote agents, SSH/TCP Docker endpoints, proxies, rootless Engines, and Docker Desktop remain unsupported.
+`expected_host_id` is a caller-provided label bound into the request and response. It is not cryptographic host attestation. This first local profile assumes the orchestrator and host collector execute on the same Linux machine that owns the explicitly configured local Unix socket. Remote agents, SSH/TCP Docker endpoints, proxies, rootless Engines, and Docker Desktop remain unsupported.
 
-## Evidence boundary
+## Explicit non-claims
 
-A valid result means the in-process stages completed and the structural envelope validator accepted the bound records. It does not authenticate evidence against a malicious root user or compromised kernel. It does not compare host/container device or inode fields yet; that remains a separate future stage after provenance and filesystem semantics receive review.
-
-No Runtime Preflight integration, no `SAFE_TO_CONSIDER` change, no installer/Compose integration, no writes, backup, reload, rollback, or production actions.
+- Does not authenticate evidence against a malicious root user or compromised kernel.
+- Does not pin file descriptors across all samples or eliminate replacement races between individual stat calls.
+- Does not eliminate inode reuse.
+- Does not establish compatible filesystem semantics; mountinfo acquisition remains a separate required stage.
+- Does not integrate Runtime Preflight or change `SAFE_TO_CONSIDER`.
+- No installer/Compose integration, writes, backups, reloads, rollback, or production actions.
 
 ## Tests
 
-Tests inject the Engine session opener and host collector. They verify the single-session lifetime, mount-derived host path, sequencing, and fail-closed behavior for session, container, mount, host collection, and close-time provenance failures. No live Docker daemon or host filesystem is used.
+Tests inject the Engine session opener and host collector. They verify one retained Engine session, two separate container collection calls, two separate host observations, cross-sample drift blocking, mount-derived host paths, and fail-closed behavior for session, container, mount, host collection, and close-time provenance failures. No live Docker daemon or host filesystem is used.
