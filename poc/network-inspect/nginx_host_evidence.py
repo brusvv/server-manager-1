@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Pure schema and binding validation for host/container evidence envelopes.
+
+This module performs no socket, process, Docker, clock, filesystem, or
+cryptographic operations. A valid envelope is structurally consistent
+caller-supplied evidence; it is NOT daemon-locality proof, authentication,
+freshness proof, or authorization to apply configuration.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+from dataclasses import dataclass
+
+from nginx_filesystem_inspector import FilesystemInspection
+
+_CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_NONCE_RE = re.compile(r"^[0-9a-f]{64}$")
+_COLLECTION_ID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+
+
+@dataclass(frozen=True)
+class HostEvidenceRequest:
+    protocol_version: int
+    collection_id: str
+    nonce: str
+    expected_host_id: str
+    expected_engine_socket_path: str
+    expected_container_id: str
+    expected_host_include_path: str
+    expected_runtime_include_path: str
+
+
+@dataclass(frozen=True)
+class EnginePeerIdentity:
+    pid: int
+    start_time_ticks: int
+    effective_uid: int
+    effective_gid: int
+    executable_path: str
+
+
+@dataclass(frozen=True)
+class BindMountEvidence:
+    mount_type: str
+    source: str
+    destination: str
+    read_write: bool
+
+
+@dataclass(frozen=True)
+class HostEvidenceEnvelope:
+    protocol_version: int
+    collection_id: str
+    nonce: str
+    host_id: str
+    engine_socket_path: str
+    engine_id: str
+    engine_peer: EnginePeerIdentity
+    container_id: str
+    mount: BindMountEvidence
+    host_include_path: str
+    runtime_include_path: str
+    host_filesystem_inspection: FilesystemInspection
+    container_filesystem_inspection: FilesystemInspection
+    collection_started_monotonic_ns: int
+    collection_finished_monotonic_ns: int
+
+
+@dataclass(frozen=True)
+class HostEvidenceValidation:
+    valid: bool
+    diagnostics: tuple[str, ...]
+
+
+def _normalized_absolute_path(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value.startswith("/")
+        and value != "/"
+        and posixpath.normpath(value) == value
+        and "\\" not in value
+        and all(part not in ("", ".", "..") for part in value.split("/")[1:])
+    )
+
+
+def _nonempty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _nonnegative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _derive_host_path(source: str, destination: str, runtime_path: str) -> str | None:
+    """Derive a host path only when runtime_path is inside destination."""
+    try:
+        if posixpath.commonpath((destination, runtime_path)) != destination:
+            return None
+    except ValueError:
+        return None
+    if runtime_path == destination:
+        return source
+    suffix = posixpath.relpath(runtime_path, destination)
+    if suffix in (".", "..") or suffix.startswith("../"):
+        return None
+    return posixpath.normpath(posixpath.join(source, suffix))
+
+
+def validate_host_evidence_envelope(
+    request: object,
+    envelope: object,
+) -> HostEvidenceValidation:
+    """Validate schema and request/evidence binding without trusting evidence.
+
+    This validator deliberately does not authenticate the sender, prove that
+    the Engine is local, verify process identity against /proc, prove evidence
+    freshness, or compare host/container inode values. Those are separate
+    collection and trust gates.
+    """
+    errors: list[str] = []
+    if not isinstance(request, HostEvidenceRequest):
+        return HostEvidenceValidation(False, ("request must be HostEvidenceRequest",))
+    if not isinstance(envelope, HostEvidenceEnvelope):
+        return HostEvidenceValidation(False, ("envelope must be HostEvidenceEnvelope",))
+
+    if request.protocol_version != 1 or isinstance(request.protocol_version, bool):
+        errors.append("request protocol_version must be integer 1")
+    if envelope.protocol_version != 1 or isinstance(envelope.protocol_version, bool):
+        errors.append("envelope protocol_version must be integer 1")
+
+    if not isinstance(request.collection_id, str) or not _COLLECTION_ID_RE.fullmatch(request.collection_id):
+        errors.append("request collection_id must be a canonical lowercase UUID")
+    if envelope.collection_id != request.collection_id:
+        errors.append("collection_id does not match request")
+    if not isinstance(request.nonce, str) or not _NONCE_RE.fullmatch(request.nonce):
+        errors.append("request nonce must be 64 lowercase hexadecimal characters")
+    if envelope.nonce != request.nonce:
+        errors.append("nonce does not match request")
+
+    if not _nonempty_string(request.expected_host_id):
+        errors.append("request expected_host_id must be non-empty")
+    if envelope.host_id != request.expected_host_id:
+        errors.append("host_id does not match request")
+    if not _normalized_absolute_path(request.expected_engine_socket_path):
+        errors.append("request expected_engine_socket_path must be a normalized absolute path")
+    if envelope.engine_socket_path != request.expected_engine_socket_path:
+        errors.append("engine_socket_path does not match request")
+
+    if not isinstance(request.expected_container_id, str) or not _CONTAINER_ID_RE.fullmatch(request.expected_container_id):
+        errors.append("request expected_container_id must be a full lowercase 64-character ID")
+    if envelope.container_id != request.expected_container_id:
+        errors.append("container_id does not match request")
+
+    for label, path in (
+        ("request expected_host_include_path", request.expected_host_include_path),
+        ("request expected_runtime_include_path", request.expected_runtime_include_path),
+        ("envelope host_include_path", envelope.host_include_path),
+        ("envelope runtime_include_path", envelope.runtime_include_path),
+    ):
+        if not _normalized_absolute_path(path):
+            errors.append(f"{label} must be a normalized absolute non-root path")
+
+    if envelope.host_include_path != request.expected_host_include_path:
+        errors.append("host_include_path does not match request")
+    if envelope.runtime_include_path != request.expected_runtime_include_path:
+        errors.append("runtime_include_path does not match request")
+
+    if not _nonempty_string(envelope.engine_id):
+        errors.append("engine_id must be a non-empty string")
+
+    peer = envelope.engine_peer
+    if not isinstance(peer, EnginePeerIdentity):
+        errors.append("engine_peer must be EnginePeerIdentity")
+    else:
+        if not _positive_int(peer.pid):
+            errors.append("engine_peer.pid must be a positive integer")
+        if not _positive_int(peer.start_time_ticks):
+            errors.append("engine_peer.start_time_ticks must be a positive integer")
+        if not _nonnegative_int(peer.effective_uid):
+            errors.append("engine_peer.effective_uid must be a non-negative integer")
+        if not _nonnegative_int(peer.effective_gid):
+            errors.append("engine_peer.effective_gid must be a non-negative integer")
+        if not _normalized_absolute_path(peer.executable_path):
+            errors.append("engine_peer.executable_path must be a normalized absolute path")
+
+    mount = envelope.mount
+    if not isinstance(mount, BindMountEvidence):
+        errors.append("mount must be BindMountEvidence")
+    else:
+        if mount.mount_type != "bind":
+            errors.append("mount.mount_type must be 'bind'")
+        if not _normalized_absolute_path(mount.source):
+            errors.append("mount.source must be a normalized absolute non-root path")
+        if not _normalized_absolute_path(mount.destination):
+            errors.append("mount.destination must be a normalized absolute non-root path")
+        if not isinstance(mount.read_write, bool):
+            errors.append("mount.read_write must be a boolean")
+        if (
+            _normalized_absolute_path(mount.source)
+            and _normalized_absolute_path(mount.destination)
+            and _normalized_absolute_path(envelope.runtime_include_path)
+        ):
+            derived = _derive_host_path(
+                mount.source, mount.destination, envelope.runtime_include_path
+            )
+            if derived is None:
+                errors.append("runtime_include_path is outside the bind mount destination")
+            elif derived != envelope.host_include_path:
+                errors.append(
+                    "host_include_path is not the path derived from bind mount source/destination"
+                )
+
+    for label, inspection, expected_path in (
+        (
+            "host_filesystem_inspection",
+            envelope.host_filesystem_inspection,
+            envelope.host_include_path,
+        ),
+        (
+            "container_filesystem_inspection",
+            envelope.container_filesystem_inspection,
+            envelope.runtime_include_path,
+        ),
+    ):
+        if not isinstance(inspection, FilesystemInspection):
+            errors.append(f"{label} must be FilesystemInspection")
+            continue
+        if not inspection.valid:
+            errors.append(f"{label} is not valid")
+        if inspection.path != expected_path:
+            errors.append(f"{label}.path does not match its expected path")
+
+    if not _positive_int(envelope.collection_started_monotonic_ns):
+        errors.append("collection_started_monotonic_ns must be a positive integer")
+    if not _positive_int(envelope.collection_finished_monotonic_ns):
+        errors.append("collection_finished_monotonic_ns must be a positive integer")
+    if (
+        _positive_int(envelope.collection_started_monotonic_ns)
+        and _positive_int(envelope.collection_finished_monotonic_ns)
+        and envelope.collection_finished_monotonic_ns < envelope.collection_started_monotonic_ns
+    ):
+        errors.append("collection_finished_monotonic_ns precedes collection start")
+
+    return HostEvidenceValidation(not errors, tuple(errors))
