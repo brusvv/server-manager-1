@@ -25,6 +25,7 @@ class FakeSession:
         self.close_diagnostics = close_diagnostics
         self.closed = False
         self.stat_paths = []
+        self.namespace_results = [(8, 4026531840)] * 10
 
     def run_stat_version(self):
         return self.version
@@ -34,6 +35,14 @@ class FakeSession:
         if not self.path_results:
             return EngineExecResult(False, 1, b"", b"missing", ("no fixture result",))
         return self.path_results.pop(0)
+
+    def run_stat_path_snapshot(self, path):
+        result = self.run_stat_path(path)
+        device, inode = self.namespace_results.pop(0)
+        if not result.valid:
+            return result
+        output = f"SMST1 {device} {inode}\n".encode() + result.stdout + f"\nSMST1-END {device} {inode}\n".encode()
+        return EngineExecResult(True, 0, output, b"", ())
 
     def close(self):
         self.closed = True
@@ -138,6 +147,22 @@ class TestEngineFilesystemCollection(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertEqual(session.stat_paths, ["/", "/etc"])
         self.assertTrue(any("not a directory" in item for item in result.diagnostics))
+
+    def test_rejects_namespace_drift_between_component_stats(self):
+        session = FakeSession(_valid_walk() + _valid_walk())
+        session.namespace_results = [(8, 4026531840), (8, 4026531841)] + [(8, 4026531840)] * 8
+        result, session, _ = _run(session)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("namespace changed" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_rejects_namespace_drift_between_repeated_walks(self):
+        session = FakeSession(_valid_walk() + _valid_walk())
+        session.namespace_results = [(8, 4026531840)] * 5 + [(8, 4026531841)] * 5
+        result, session, _ = _run(session)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("changed between consecutive component walks" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
 
     def test_rejects_metadata_drift_between_walks(self):
         session = FakeSession(_valid_walk() + _valid_walk(leaf_inode=99))
