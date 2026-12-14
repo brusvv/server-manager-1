@@ -148,12 +148,21 @@ class TestEngineMountBinding(unittest.TestCase):
         self.assertFalse(result.valid)
         self.assertTrue(any("normalized non-root" in item for item in result.diagnostics))
 
-    def test_rejects_non_tuple_mount_collection(self):
+    def test_rejects_mutable_mount_collection(self):
+        engine = _engine_result()
+        engine = EngineAPIResult(
+            valid=engine.valid, socket_path=engine.socket_path,
+            peer_identity=engine.peer_identity, engine_id=engine.engine_id,
+            api_version=engine.api_version, engine_version=engine.engine_version,
+            container_id=engine.container_id, mounts=list(engine.mounts),
+            diagnostics=engine.diagnostics,
+        )
         result = bind_engine_mount_to_expected_paths(
-            _engine_result(mounts=None), expected_container_id=CONTAINER_ID,
+            engine, expected_container_id=CONTAINER_ID,
             expected_host_path="/opt/nginx/a", expected_runtime_path="/etc/nginx/a",
         )
-        self.assertTrue(result.valid, result.diagnostics)
+        self.assertFalse(result.valid)
+        self.assertIn("immutable tuple", result.diagnostics)
 
 
 if __name__ == "__main__":
