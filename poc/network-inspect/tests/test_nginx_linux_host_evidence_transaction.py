@@ -298,7 +298,7 @@ class TestLocalHostEvidenceTransaction(unittest.TestCase):
         result, session, _, _ = _run(host_namespace_samples=values)
         self.assertFalse(result.valid)
         self.assertIsNone(result.envelope)
-        self.assertTrue(any("host filesystem sample 2 namespace does not match before mountinfo snapshot" in x for x in result.diagnostics))
+        self.assertTrue(any("host mount namespace identity changed between observations" in x for x in result.diagnostics))
 
     def test_container_path_namespace_mismatch_blocks_envelope(self):
         session = FakeSession()
