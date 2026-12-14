@@ -17,6 +17,8 @@ TARGET = "/etc/nginx/stream.d/managed.conf"
 class FakeSession:
     def __init__(self, path_results, *, version=None, close_diagnostics=()):
         self.path_results = list(path_results)
+        self.engine_result = _engine_result()
+        self.container_id = CONTAINER_ID
         self.version = version or EngineExecResult(
             True, 0, b"stat (GNU coreutils) 9.4\n", b"", ()
         )

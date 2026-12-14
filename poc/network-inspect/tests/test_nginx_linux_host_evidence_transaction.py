@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Tests for the bounded local host/container evidence transaction."""
+from __future__ import annotations
+
+import unittest
+
+import _loader  # noqa: F401
+from nginx_filesystem_inspector import inspect_path_evidence
+from nginx_filesystem_collector import FilesystemCollectionResult
+from nginx_host_evidence import EnginePeerIdentity
+from nginx_linux_engine_api import EngineAPIResult, EngineMount
+from nginx_linux_engine_session import EngineExecResult, EngineSessionOpenResult
+from nginx_linux_host_evidence_transaction import collect_local_host_evidence_transaction
+
+CONTAINER_ID = "a" * 64
+RUNTIME_PATH = "/etc/nginx/stream.d/managed.conf"
+HOST_PATH = "/opt/nginx/stream.d/managed.conf"
+
+
+def _stat(mode, inode):
+    return EngineExecResult(True, 0,
+                            f"{mode:x} 0 0 8 {inode}\n".encode(), b"", ())
+
+
+def _container_walk():
+    return [
+        _stat(0o040755, 1),
+        _stat(0o040755, 2),
+        _stat(0o040755, 3),
+        _stat(0o040755, 4),
+        _stat(0o100644, 5),
+    ]
+
+
+def _inspection(path):
+    parts = path.strip("/").split("/")
+    chain = ("/",) + tuple("/" + "/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    observations = []
+    for index, component in enumerate(chain):
+        directory = index < len(chain) - 1
+        observations.append({
+            "path": component,
+            "kind": "directory" if directory else "regular",
+            "mode": 0o755 if directory else 0o644,
+            "uid": 0, "gid": 0, "device": 8, "inode": index + 1,
+            "is_symlink": False,
+        })
+    return inspect_path_evidence(path, observations)
+
+
+class FakeSession:
+    def __init__(self, *, close_diagnostics=(), path_results=None):
+        self.container_id = CONTAINER_ID
+        self.engine_result = EngineAPIResult(
+            True, "/var/run/docker.sock",
+            EnginePeerIdentity(4321, 123456, 0, 0, "/usr/bin/dockerd"),
+            "engine-123", "1.47", "28.0.1", CONTAINER_ID,
+            (EngineMount("bind", "/opt/nginx", "/etc/nginx", False),), (),
+        )
+        self.path_results = list(path_results if path_results is not None else _container_walk() + _container_walk())
+        self.close_diagnostics = close_diagnostics
+        self.closed = False
+        self.stat_paths = []
+
+    def run_stat_version(self):
+        return EngineExecResult(True, 0, b"stat (GNU coreutils) 9.4\n", b"", ())
+
+    def run_stat_path(self, path):
+        self.stat_paths.append(path)
+        if not self.path_results:
+            return EngineExecResult(False, 1, b"", b"", ("fixture exhausted",))
+        return self.path_results.pop(0)
+
+    def close(self):
+        self.closed = True
+        return self.close_diagnostics
+
+
+def _run(*, session=None, open_valid=True, host_result=None, host_exception=False,
+         expected_host_path=HOST_PATH, expected_host_id="local-host",
+         container_id=CONTAINER_ID):
+    session = session or FakeSession()
+    opener_calls = []
+    host_calls = []
+    def opener(socket_path, requested_container_id, **kwargs):
+        opener_calls.append((socket_path, requested_container_id))
+        return EngineSessionOpenResult(
+            open_valid, session if open_valid else None,
+            session.engine_result if open_valid else None,
+            () if open_valid else ("SO_PEERCRED blocked",),
+        )
+    def host_collector(path, **kwargs):
+        host_calls.append(path)
+        if host_exception:
+            raise OSError("host path unavailable")
+        return host_result if host_result is not None else FilesystemCollectionResult(
+            True, _inspection(path), ()
+        )
+    result = collect_local_host_evidence_transaction(
+        socket_path="/var/run/docker.sock",
+        container_id=container_id,
+        expected_host_id=expected_host_id,
+        expected_host_path=expected_host_path,
+        expected_runtime_path=RUNTIME_PATH,
+        session_opener=opener,
+        host_collector=host_collector,
+    )
+    return result, session, opener_calls, host_calls
+
+
+class TestLocalHostEvidenceTransaction(unittest.TestCase):
+    def test_builds_valid_envelope_from_one_open_engine_session(self):
+        result, session, opener_calls, host_calls = _run()
+        self.assertTrue(result.valid, result.diagnostics)
+        self.assertIsNotNone(result.request)
+        self.assertIsNotNone(result.envelope)
+        self.assertTrue(result.validation.valid)
+        self.assertEqual(len(result.request.nonce), 64)
+        self.assertEqual(result.envelope.host_include_path, HOST_PATH)
+        self.assertEqual(result.envelope.runtime_include_path, RUNTIME_PATH)
+        self.assertEqual(result.envelope.engine_id, "engine-123")
+        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertEqual(opener_calls, [("/var/run/docker.sock", CONTAINER_ID)])
+        self.assertEqual(len(session.stat_paths), 10)
+        self.assertTrue(session.closed)
+        self.assertGreaterEqual(
+            result.envelope.collection_finished_monotonic_ns,
+            result.envelope.collection_started_monotonic_ns,
+        )
+
+    def test_rejects_missing_host_id_before_open(self):
+        result, session, opener_calls, host_calls = _run(expected_host_id=" ")
+        self.assertFalse(result.valid)
+        self.assertEqual(opener_calls, [])
+        self.assertEqual(host_calls, [])
+        self.assertFalse(session.closed)
+
+    def test_rejects_engine_session_open_failure(self):
+        result, session, opener_calls, host_calls = _run(open_valid=False)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.envelope)
+        self.assertEqual(host_calls, [])
+        self.assertFalse(session.closed)
+
+    def test_rejects_container_collection_failure_before_host_collection(self):
+        bad = FakeSession(path_results=[EngineExecResult(False, 1, b"", b"", ("stat failed",))])
+        result, session, _, host_calls = _run(session=bad)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [])
+        self.assertTrue(session.closed)
+
+    def test_rejects_mount_path_mismatch(self):
+        result, session, _, host_calls = _run(expected_host_path="/opt/other/managed.conf")
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [])
+        self.assertTrue(any("no Docker bind mount" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_rejects_host_filesystem_collection_failure(self):
+        failed = FilesystemCollectionResult(False, None, ("host permission denied",))
+        result, session, _, host_calls = _run(host_result=failed)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertTrue(any("permission denied" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_rejects_host_collector_exception(self):
+        result, session, _, host_calls = _run(host_exception=True)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertTrue(any("collector failed closed" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_close_time_peer_drift_blocks_transaction(self):
+        session = FakeSession(close_diagnostics=("Engine peer process identity changed",))
+        result, session, _, host_calls = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [HOST_PATH])
+        self.assertIsNone(result.envelope)
+        self.assertTrue(any("identity changed" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_rejects_wrong_host_inspection_path(self):
+        wrong = FilesystemCollectionResult(True, _inspection("/opt/nginx/wrong.conf"), ())
+        result, session, _, host_calls = _run(host_result=wrong)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("does not match the Engine-derived" in item for item in result.diagnostics))
+        self.assertTrue(session.closed)
+
+    def test_rejects_wrong_container_id_from_session(self):
+        session = FakeSession()
+        session.engine_result = EngineAPIResult(
+            True, "/var/run/docker.sock", session.engine_result.peer_identity,
+            "engine-123", "1.47", "28.0.1", "b" * 64,
+            session.engine_result.mounts, (),
+        )
+        result, session, _, host_calls = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertEqual(host_calls, [])
+        self.assertTrue(any("container ID" in item for item in result.diagnostics))
+
+    def test_rejects_session_close_exception(self):
+        class RaisingCloseSession(FakeSession):
+            def close(self):
+                self.closed = True
+                raise OSError("close failed")
+        session = RaisingCloseSession()
+        result, session, _, _ = _run(session=session)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("close failed" in item for item in result.diagnostics))
+
+
+if __name__ == "__main__":
+    unittest.main()
