@@ -142,7 +142,7 @@ class TestDirectEngineAPIAdapter(unittest.TestCase):
         self.assertEqual(result.mounts[0].source, "/opt/managed")
         self.assertEqual(result.mounts[0].destination, "/etc/nginx/stream.d")
         self.assertEqual(fake.connected_path, SOCKET_PATH)
-        self.assertEqual(len(fake.sent), 12)
+        self.assertEqual(len(fake.sent), 15)
         self.assertTrue(fake.closed)
 
     def test_requests_are_version_negotiated_and_use_same_connection(self):
@@ -235,6 +235,19 @@ class TestDirectEngineAPIAdapter(unittest.TestCase):
         result, _ = _run(responses=_responses(container=bad))
         self.assertFalse(result.valid)
         self.assertTrue(any("Mounts must be an array" in item for item in result.diagnostics))
+
+    def test_rejects_unframed_keepalive_response(self):
+        raw = b"HTTP/1.1 200 OK\\r\\nConnection: keep-alive\\r\\n\\r\\n"
+        result, _ = _run(responses=raw)
+        self.assertFalse(result.valid)
+        self.assertTrue(any("no bounded HTTP body framing" in item for item in result.diagnostics))
+
+    def test_rejects_root_mount_source(self):
+        bad = {"Id": CONTAINER_ID, "Mounts": [{"Type": "bind", "Source": "/",
+                "Destination": "/etc/nginx", "RW": False}]}
+        result, _ = _run(responses=_responses(container=bad))
+        self.assertFalse(result.valid)
+        self.assertTrue(any("Source" in item for item in result.diagnostics))
 
 
 if __name__ == "__main__":
