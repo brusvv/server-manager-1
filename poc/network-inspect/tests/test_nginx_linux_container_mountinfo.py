@@ -229,7 +229,7 @@ class TestContainerMountInfoBinding(unittest.TestCase):
     def test_rejects_boundary_not_supported_by_adjacent_observations(self):
         self.collection.mount_boundaries = (
             SimpleNamespace(
-                parent_path="/",
+                parent_path="/wrong-parent",
                 component_path="/etc/nginx",
                 parent_mount_id=1,
                 component_mount_id=42,
