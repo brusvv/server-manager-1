@@ -49,6 +49,45 @@ class TestProcessRootHandle(unittest.TestCase):
                 os.getpid(), pidfd_alive_fn=lambda _fd: next(checks)
             )
 
+    @unittest.skipUnless(
+        hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
+        "Linux pidfd/procfs support is required",
+    )
+    def test_dead_pinned_pidfd_short_circuits_before_procfs_revalidation(self):
+        class TrackingOS:
+            def __init__(self):
+                self.revalidation_opens = []
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, flags, *args, **kwargs):
+                if path in ("stat", "ns/mnt", "root"):
+                    self.revalidation_opens.append(path)
+                return os.open(path, flags, *args, **kwargs)
+
+        alive = [True]
+        tracking_os = TrackingOS()
+        handle = open_process_root_handle(
+            os.getpid(),
+            os_api=tracking_os,
+            pidfd_alive_fn=lambda _fd: alive[0],
+        )
+        try:
+            # Acquisition includes a full revalidation; observe only the next call.
+            tracking_os.revalidation_opens.clear()
+            alive[0] = False
+            with self.assertRaisesRegex(
+                ProcessRootError, "target process exited while evidence was collected"
+            ):
+                handle.revalidate()
+            # Even if the numeric PID were now occupied by another task, a dead
+            # original pidfd must stop us before consulting any procfs identity.
+            self.assertEqual(tracking_os.revalidation_opens, [])
+        finally:
+            handle.close()
+
+
     def test_rejects_missing_pidfd_without_numeric_pid_fallback(self):
         class NoPidfdOS:
             O_RDONLY = os.O_RDONLY
