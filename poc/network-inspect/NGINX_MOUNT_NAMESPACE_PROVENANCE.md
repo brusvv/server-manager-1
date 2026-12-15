@@ -35,7 +35,7 @@ This is a candidate only. Linux documentation describes `mnt_id` as the ID of th
 
 ## Opt-in kernel experiment added
 
-The branch now contains `tests/test_nginx_linux_mount_namespace_provenance.py`. It is deliberately excluded from ordinary CI execution and requires explicit opt-in on a disposable rootful Linux host with `CAP_SYS_ADMIN`:
+The branch now contains `tests/test_nginx_linux_mount_namespace_provenance.py`. It is deliberately excluded from ordinary CI execution and requires explicit opt-in on a disposable rootful Linux host with `CAP_SYS_ADMIN`; the optional process-root subprobe additionally uses `CAP_SYS_CHROOT`:
 
 ```sh
 NETWORK_INSPECT_RUN_MOUNT_NS_INTEGRATION=1 python -m unittest discover \
@@ -58,7 +58,7 @@ A full integration test (not a unit-test mock) uses a disposable child process i
 - Read that exact descriptor's `/proc/self/fdinfo/<fd>` ordinary `mnt_id`.
 - Read `/proc/<pid>/mountinfo` through the pinned proc directory FD and independently read mountinfo from a helper process known to share the child's namespace.
 - Prove whether the descriptor's ordinary mount ID resolves to exactly one record in the target namespace snapshot, and whether it is absent or different in the collector namespace snapshot.
-- Repeat with deeper nested bind mounts, a path on the root filesystem, a process root change (where feasible), and PID replacement. The current probe now includes a live-process mount-namespace transition and a subsequent child-exit/revalidation check.
+- Repeat with deeper nested bind mounts, a path on the root filesystem, a process root change (where feasible), and PID replacement. The current probe now includes a conditional live-process `chroot()` transition, a mount-namespace transition, and a subsequent child-exit/revalidation check.
 - Record kernel release, architecture, mount propagation mode, and test prerequisites. Skip explicitly when required Linux capabilities are unavailable; never convert a skipped integration test into a pass claim.
 - Run the same experiment on each supported kernel family before broadening support.
 
