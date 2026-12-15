@@ -92,7 +92,8 @@ def _fdinfo_mount_id(fd: int) -> int:
 
 
 def _child_mount_namespace(
-    source: str, target: str, nested_source: str, ready_fd: int, release_fd: int
+    source: str, target: str, nested_source: str, new_root: str,
+    ready_fd: int, release_fd: int
 ) -> None:
     """Fork child: create a private namespace with outer and nested bind mounts."""
     try:
@@ -132,6 +133,16 @@ def _child_mount_namespace(
 
         os.write(ready_fd, b"READY\n")
         command = os.read(release_fd, 1)
+        if command == b"r":
+            try:
+                os.chroot(new_root)
+                os.chdir("/")
+                os.write(ready_fd, b"ROOT_CHANGED\n")
+            except OSError as exc:
+                # CAP_SYS_CHROOT is independent from CAP_SYS_ADMIN. Keep the
+                # namespace probe useful when chroot is unavailable.
+                os.write(ready_fd, f"ROOT_CHROOT_UNAVAILABLE errno={exc.errno}\n".encode())
+            command = os.read(release_fd, 1)
         if command == b"n":
             if unshare(CLONE_NEWNS) != 0:
                 error = ctypes.get_errno()
@@ -154,9 +165,11 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             source = os.path.join(temporary, "source")
             target = os.path.join(temporary, "target")
             nested_source = os.path.join(temporary, "nested-source")
+            new_root = os.path.join(temporary, "new-root")
             os.mkdir(source)
             os.mkdir(target)
             os.mkdir(nested_source)
+            os.mkdir(new_root)
             os.mkdir(os.path.join(source, "nested"))
             with open(os.path.join(source, "probe.txt"), "wb") as stream:
                 stream.write(b"outer mount namespace provenance probe\n")
@@ -169,7 +182,9 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             if pid == 0:
                 os.close(ready_read)
                 os.close(release_write)
-                _child_mount_namespace(source, target, nested_source, ready_write, release_read)
+                _child_mount_namespace(
+                    source, target, nested_source, new_root, ready_write, release_read
+                )
                 os._exit(2)
 
             os.close(ready_write)
@@ -272,6 +287,19 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     f"nested_bind_mnt_id={nested_mount_id} "
                     f"root_optional_fields={root_entry[2]}"
                 )
+
+                os.write(release_write, b"r")
+                root_status = os.read(ready_read, 512).decode("utf-8", "replace").strip()
+                if root_status == "ROOT_CHANGED":
+                    with self.assertRaisesRegex(ProcessRootError, "root directory changed"):
+                        handle.revalidate()
+                    print("MOUNT_NS_PROVENANCE process_root_drift=detected")
+                else:
+                    self.assertTrue(
+                        root_status.startswith("ROOT_CHROOT_UNAVAILABLE "),
+                        f"unexpected process-root probe response: {root_status}",
+                    )
+                    print(f"MOUNT_NS_PROVENANCE process_root_drift=not_tested ({root_status})")
 
                 os.write(release_write, b"n")
                 namespace_status = os.read(ready_read, 512).decode("utf-8", "replace").strip()
