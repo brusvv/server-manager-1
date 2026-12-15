@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import unittest
 
 import _loader  # noqa: F401
@@ -48,6 +50,48 @@ class TestProcessRootHandle(unittest.TestCase):
             open_process_root_handle(
                 os.getpid(), pidfd_alive_fn=lambda _fd: next(checks)
             )
+
+    @unittest.skipUnless(
+        hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
+        "Linux pidfd/procfs support is required",
+    )
+    def test_real_child_exit_short_circuits_before_procfs_revalidation(self):
+        class TrackingOS:
+            def __init__(self):
+                self.revalidation_opens = []
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, flags, *args, **kwargs):
+                if path in ("stat", "ns/mnt", "root"):
+                    self.revalidation_opens.append(path)
+                return os.open(path, flags, *args, **kwargs)
+
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+        tracking_os = TrackingOS()
+        handle = None
+        try:
+            handle = open_process_root_handle(child.pid, os_api=tracking_os)
+            # Ignore the procfs reads performed during acquisition and its
+            # initial full revalidation. The next call must stop at pidfd.
+            tracking_os.revalidation_opens.clear()
+            child.terminate()
+            child.wait(timeout=10)
+            with self.assertRaisesRegex(
+                ProcessRootError, "target process exited while evidence was collected"
+            ):
+                handle.revalidate()
+            self.assertEqual(tracking_os.revalidation_opens, [])
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            if handle is not None:
+                handle.close()
+
 
     @unittest.skipUnless(
         hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
