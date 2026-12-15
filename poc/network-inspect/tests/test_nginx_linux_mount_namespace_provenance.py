@@ -248,7 +248,10 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                 outer_mount_id = _fdinfo_mount_id(outer_probe_fd)
                 nested_mount_id = _fdinfo_mount_id(nested_probe_fd)
                 deep_mount_id = _fdinfo_mount_id(deep_probe_fd)
-                self.assertEqual(len({outer_mount_id, nested_mount_id, deep_mount_id}), 3)
+                self.assertEqual(
+                    len({root_mount_id, outer_mount_id, nested_mount_id, deep_mount_id}), 4,
+                    "root and all three bind mounts must have distinct namespace-local IDs",
+                )
 
                 target_entries_before = _mountinfo_entries(
                     _read_pinned_mountinfo(handle.proc_fd)
