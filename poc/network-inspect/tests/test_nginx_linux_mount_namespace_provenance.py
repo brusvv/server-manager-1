@@ -11,6 +11,7 @@ must not be treated as evidence for Docker Engine PID/namespace mapping.
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import platform
 import tempfile
@@ -139,6 +140,8 @@ def _child_mount_namespace(
                 os.chdir("/")
                 os.write(ready_fd, b"ROOT_CHANGED\n")
             except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.EACCES):
+                    raise
                 # CAP_SYS_CHROOT is independent from CAP_SYS_ADMIN. Keep the
                 # namespace probe useful when chroot is unavailable.
                 os.write(ready_fd, f"ROOT_CHROOT_UNAVAILABLE errno={exc.errno}\n".encode())
