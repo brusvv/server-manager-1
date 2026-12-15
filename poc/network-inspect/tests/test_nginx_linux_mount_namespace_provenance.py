@@ -96,7 +96,7 @@ def _child_mount_namespace(
     source: str, target: str, nested_source: str, deep_source: str, new_root: str,
     ready_fd: int, release_fd: int
 ) -> None:
-    """Fork child: create a private namespace with outer and nested bind mounts."""
+    """Fork child: create a private namespace with two nested bind-mount levels."""
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         unshare = libc.unshare
