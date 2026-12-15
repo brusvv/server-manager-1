@@ -93,7 +93,7 @@ def _fdinfo_mount_id(fd: int) -> int:
 
 
 def _child_mount_namespace(
-    source: str, target: str, nested_source: str, new_root: str,
+    source: str, target: str, nested_source: str, deep_source: str, new_root: str,
     ready_fd: int, release_fd: int
 ) -> None:
     """Fork child: create a private namespace with outer and nested bind mounts."""
@@ -130,6 +130,11 @@ def _child_mount_namespace(
         if mount(os.fsencode(nested_source), os.fsencode(nested_target), None, MS_BIND, None) != 0:
             error = ctypes.get_errno()
             os.write(ready_fd, f"SKIP nested bind-mount: errno={error}\n".encode())
+            os._exit(0)
+        deep_target = os.path.join(nested_target, "deeper")
+        if mount(os.fsencode(deep_source), os.fsencode(deep_target), None, MS_BIND, None) != 0:
+            error = ctypes.get_errno()
+            os.write(ready_fd, f"SKIP deep bind-mount: errno={error}\n".encode())
             os._exit(0)
 
         os.write(ready_fd, b"READY\n")
@@ -168,16 +173,21 @@ class TestMountNamespaceProvenance(unittest.TestCase):
             source = os.path.join(temporary, "source")
             target = os.path.join(temporary, "target")
             nested_source = os.path.join(temporary, "nested-source")
+            deep_source = os.path.join(temporary, "deep-source")
             new_root = os.path.join(temporary, "new-root")
             os.mkdir(source)
             os.mkdir(target)
             os.mkdir(nested_source)
+            os.mkdir(deep_source)
+            os.mkdir(os.path.join(nested_source, "deeper"))
             os.mkdir(new_root)
             os.mkdir(os.path.join(source, "nested"))
             with open(os.path.join(source, "probe.txt"), "wb") as stream:
                 stream.write(b"outer mount namespace provenance probe\n")
             with open(os.path.join(nested_source, "nested-probe.txt"), "wb") as stream:
                 stream.write(b"nested mount namespace provenance probe\n")
+            with open(os.path.join(deep_source, "deep-probe.txt"), "wb") as stream:
+                stream.write(b"deep nested mount namespace provenance probe\n")
 
             ready_read, ready_write = os.pipe()
             release_read, release_write = os.pipe()
@@ -186,7 +196,7 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                 os.close(ready_read)
                 os.close(release_write)
                 _child_mount_namespace(
-                    source, target, nested_source, new_root, ready_write, release_read
+                    source, target, nested_source, deep_source, new_root, ready_write, release_read
                 )
                 os._exit(2)
 
@@ -225,11 +235,20 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     nested_fd, "nested-probe.txt", is_directory=False
                 )
                 opened.append(nested_probe_fd)
+                deep_fd = _openat2_syscall(
+                    nested_fd, "deeper", is_directory=True
+                )
+                opened.append(deep_fd)
+                deep_probe_fd = _openat2_syscall(
+                    deep_fd, "deep-probe.txt", is_directory=False
+                )
+                opened.append(deep_probe_fd)
 
                 root_mount_id = _fdinfo_mount_id(handle.root_fd)
                 outer_mount_id = _fdinfo_mount_id(outer_probe_fd)
                 nested_mount_id = _fdinfo_mount_id(nested_probe_fd)
-                self.assertNotEqual(outer_mount_id, nested_mount_id)
+                deep_mount_id = _fdinfo_mount_id(deep_probe_fd)
+                self.assertEqual(len({outer_mount_id, nested_mount_id, deep_mount_id}), 3)
 
                 target_entries_before = _mountinfo_entries(
                     _read_pinned_mountinfo(handle.proc_fd)
@@ -243,6 +262,7 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     root_mount_id: "/",
                     outer_mount_id: os.path.join(temporary, "target"),
                     nested_mount_id: os.path.join(temporary, "target", "nested"),
+                    deep_mount_id: os.path.join(temporary, "target", "nested", "deeper"),
                 }
                 for mount_id, expected_mountpoint in expected_mountpoints.items():
                     matches = [entry for entry in target_entries_before if entry[0] == mount_id]
@@ -277,6 +297,10 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     expected_mountpoints[nested_mount_id], collector_mountpoints,
                     "collector namespace unexpectedly contains the child-only nested bind mount",
                 )
+                self.assertNotIn(
+                    expected_mountpoints[deep_mount_id], collector_mountpoints,
+                    "collector namespace unexpectedly contains the child-only deep bind mount",
+                )
                 self.assertTrue(handle.revalidate())
                 root_entry = next(
                     entry for entry in target_entries_before if entry[0] == root_mount_id
@@ -287,7 +311,7 @@ class TestMountNamespaceProvenance(unittest.TestCase):
                     f"collector_ns={(collector_ns.st_dev, collector_ns.st_ino)} "
                     f"target_ns={handle.mount_namespace_identity} "
                     f"root_mnt_id={root_mount_id} outer_bind_mnt_id={outer_mount_id} "
-                    f"nested_bind_mnt_id={nested_mount_id} "
+                    f"nested_bind_mnt_id={nested_mount_id} deep_bind_mnt_id={deep_mount_id} "
                     f"root_optional_fields={root_entry[2]}"
                 )
 
