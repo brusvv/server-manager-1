@@ -74,5 +74,37 @@ class TestProcessRootHandle(unittest.TestCase):
             handle.revalidate()
 
 
+    @unittest.skipUnless(
+        hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
+        "Linux pidfd/procfs support is required",
+    )
+    def test_revalidation_never_reopens_numeric_pid_path(self):
+        proc_path = f"/proc/{os.getpid()}"
+
+        class TrackingOS:
+            def __init__(self):
+                self.numeric_proc_opens = []
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, flags, *args, **kwargs):
+                if path == proc_path:
+                    self.numeric_proc_opens.append(path)
+                return os.open(path, flags, *args, **kwargs)
+
+        tracking_os = TrackingOS()
+        handle = open_process_root_handle(os.getpid(), os_api=tracking_os)
+        try:
+            self.assertEqual(tracking_os.numeric_proc_opens, [proc_path])
+            self.assertTrue(handle.revalidate())
+            self.assertTrue(handle.revalidate())
+            # Revalidation must use the retained procfs directory FD and pidfd;
+            # reopening /proc/<numeric-pid> could bind to a replacement task.
+            self.assertEqual(tracking_os.numeric_proc_opens, [proc_path])
+        finally:
+            handle.close()
+
+
 if __name__ == "__main__":
     unittest.main()
