@@ -88,6 +88,51 @@ class TestProcessRootHandle(unittest.TestCase):
             handle.close()
 
 
+    @unittest.skipUnless(
+        hasattr(os, "pidfd_open") and hasattr(os, "O_PATH") and os.path.isdir("/proc"),
+        "Linux pidfd/procfs support is required",
+    )
+    def test_revalidation_rejects_changed_start_time_on_pinned_proc_fd(self):
+        class TrackingOS:
+            def __init__(self):
+                self.stat_fds = set()
+                self.alter_start_time = False
+
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, flags, *args, **kwargs):
+                descriptor = os.open(path, flags, *args, **kwargs)
+                if path == "stat":
+                    self.stat_fds.add(descriptor)
+                return descriptor
+
+            def read(self, descriptor, size):
+                payload = os.read(descriptor, size)
+                if self.alter_start_time and descriptor in self.stat_fds:
+                    text = payload.decode("ascii")
+                    close = text.rfind(")")
+                    fields = text[close + 1:].split()
+                    fields[19] = str(int(fields[19]) + 1)
+                    payload = (text[:close + 1] + " " + " ".join(fields)).encode("ascii")
+                return payload
+
+            def close(self, descriptor):
+                self.stat_fds.discard(descriptor)
+                return os.close(descriptor)
+
+        tracking_os = TrackingOS()
+        handle = open_process_root_handle(os.getpid(), os_api=tracking_os)
+        try:
+            tracking_os.alter_start_time = True
+            with self.assertRaisesRegex(
+                ProcessRootError, "target process start-time identity changed"
+            ):
+                handle.revalidate()
+        finally:
+            handle.close()
+
+
     def test_rejects_missing_pidfd_without_numeric_pid_fallback(self):
         class NoPidfdOS:
             O_RDONLY = os.O_RDONLY
